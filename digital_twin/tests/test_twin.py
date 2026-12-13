@@ -1,0 +1,95 @@
+"""Behavioural tests for the MuJoCo twin (headless, ~10 s)."""
+
+import math
+import os
+import random
+
+if not os.environ.get("DISPLAY"):
+    os.environ.setdefault("MUJOCO_GL", "egl")
+
+import mujoco  # noqa: E402
+import numpy as np  # noqa: E402
+import pytest  # noqa: E402
+
+from xarm5_twin import cell_config as C  # noqa: E402
+from xarm5_twin.kinematics import XArm5IK, rpy_to_mat, mat_to_rpy  # noqa: E402
+from xarm5_twin.mirror import TwinMirror  # noqa: E402
+from xarm5_twin.perception import SimWristCamera, detect_objects  # noqa: E402
+from xarm5_twin.robot import VirtualXArm  # noqa: E402
+from xarm5_twin.scene import build_cell, default_parts  # noqa: E402
+from xarm5_twin.sorting import SortingCell  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def model():
+    return build_cell(default_parts())
+
+
+def test_zero_pose_matches_xarm5_spec(model):
+    # xArm5 at all-zero joints: flange at (207, 0, 112) mm; TCP is 172 mm further down.
+    pose = XArm5IK(model).tcp_pose(np.zeros(5))
+    assert pose[:3] == pytest.approx([207.0, 0.0, 112.0 - 172.0], abs=0.5)
+    assert abs(abs(pose[3]) - math.pi) < 1e-6
+
+
+@pytest.mark.parametrize("name", ["INSPECTION_POSITION", "PARALLEL_POSITION", "BIN_GOOD_HIGH",
+                                  "BIN_GOOD_LOW", "BIN_DEFECT_HIGH", "BIN_DEFECT_LOW"])
+def test_cell_poses_reachable(model, name):
+    r = XArm5IK(model).solve(getattr(C, name), np.array([0.0, -0.3, -1.2, 1.5, 0.0]))
+    assert r.pos_err_mm < 1.0 and r.rot_err_deg < 1.0
+
+
+def test_rpy_roundtrip():
+    for rpy in [(math.pi, 0.0, 0.3), (math.pi, -0.28, -0.03), (0.2, 0.1, -1.2)]:
+        R = rpy_to_mat(*rpy)
+        assert np.allclose(rpy_to_mat(*mat_to_rpy(R)), R, atol=1e-9)
+
+
+def test_gripper_units_mapping():
+    assert VirtualXArm.gripper_units_to_ctrl(850) == 0.0
+    assert VirtualXArm.gripper_units_to_ctrl(0) == 255.0
+
+
+def test_wrist_camera_sees_all_parts_in_roi(model):
+    data = mujoco.MjData(model)
+    robot = VirtualXArm(model, data)
+    robot.reset_to(C.INSPECTION_POSITION)
+    robot.wait(0.3)
+    cam = SimWristCamera(model, 640, 360)
+    dets, rgb, depth, _ = detect_objects(model, data, cam, default_parts())
+    assert len(dets) == 3
+    assert rgb.shape == (360, 640, 3) and np.isfinite(depth).all()
+    for d in dets.values():
+        assert d["Grasp"] is True
+    cam.close()
+
+
+def test_full_cycle_sorts_parts():
+    C.GRASP_CONFIGS["rectangle"]["z_grasp"] = 20.0  # see digital_twin/README.md ("what-if")
+    try:
+        parts = default_parts()
+        model = build_cell(parts)
+        data = mujoco.MjData(model)
+        robot = VirtualXArm(model, data)
+        robot.reset_to(C.INSPECTION_POSITION)
+        robot.set_gripper_position(C.GRIPPER_OPEN)
+        cell = SortingCell(model, data, robot, SimWristCamera(model, 320, 180), parts)
+        report = cell.run_cycle(random.Random(0))
+        assert len(report.outcomes) == 3
+        assert all(o.sorted_correctly for o in report.outcomes), report.log
+    finally:
+        C.GRASP_CONFIGS["rectangle"]["z_grasp"] = 25.0
+
+
+def test_mirror_fk_matches_ik():
+    twin = TwinMirror(show_roi=False)
+    ik = XArm5IK(twin.model)
+    q = ik.solve(C.BIN_GOOD_HIGH, np.array([0.0, -0.3, -1.2, 1.5, 0.0])).q
+    twin.set_arm(q)
+    twin.set_gripper(0.4)
+    dp, dyaw = twin.pose_error(twin.tcp_pose(), C.BIN_GOOD_HIGH)
+    assert dp < 1.0 and dyaw < 1.0
+    twin.set_detections('{"Object_1": {"Name": "cube", "X": 0.3, "Y": 0.0, "Z": 0.03, "Yaw": 10, "IsAnomaly": false}}')
+    scn = mujoco.MjvScene(twin.model, maxgeom=10)
+    twin.draw_detections(scn)
+    assert scn.ngeom == 1
