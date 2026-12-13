@@ -1,64 +1,231 @@
-# 🚀 FoundationPose ROS2 + RealSense + xArm5
+# Vision-Guided Quality Sorting with a uFactory xArm5
 
-## Complete Run Instructions
+**ROS 2 Humble · FoundationPose 6-DoF pose estimation · RGB-D defect detection · MuJoCo digital twin**
 
-====================================================
-### 1. COMMON SETUP (run in **every** terminal)
-====================================================
+[![CI](https://github.com/shahriar-tasnim/xarm_ros2_ws/actions/workflows/ci.yml/badge.svg)](https://github.com/shahriar-tasnim/xarm_ros2_ws/actions/workflows/ci.yml)
+![ROS 2 Humble](https://img.shields.io/badge/ROS%202-Humble-22314E?logo=ros)
+![Python 3.10](https://img.shields.io/badge/Python-3.10-3776AB?logo=python&logoColor=white)
+![MuJoCo](https://img.shields.io/badge/MuJoCo-digital%20twin-0A7BBB)
+![License](https://img.shields.io/badge/license-BSD--3--Clause-blue)
+
+An xArm5 inspects parts with a wrist-mounted Intel RealSense D435i. For each part it
+estimates the 6-DoF pose with FoundationPose + SAM and checks the part for defects against a
+calibrated depth and shape baseline. It then picks the part and drops it in a **GOOD** or a
+**DEFECT** bin. The repository also contains a **MuJoCo digital twin** of the cell that runs the
+same grasp logic, so changes can be tested in simulation first.
+
+<p align="center">
+  <img src="docs/images/twin_demo.gif" width="85%" alt="Digital twin running a full sorting cycle"/>
+</p>
+
+<p align="center">
+  <img src="docs/images/calibration_rectangle.png" width="42%" alt="Real perception UI: rectangle"/>
+  <img src="docs/images/calibration_cube.png" width="42%" alt="Real perception UI: cube"/>
+  <br/><sub>Real wrist-camera view during calibration: SAM mask (green) inside the inspection ROI (yellow).</sub>
+</p>
+
+---
+
+## Results
+
+**Defect detection on the real cell.** There were 45 detections over 4 sessions, and each one was
+labelled by hand when it happened. DEFECT is the positive class. To reproduce the table, run
+`python3 results/summarize_metrics.py`.
+
+| Object | Samples (good / defect) | Accuracy | Precision | Recall | F1 |
+|---|---|---|---|---|---|
+| Cylinder | 20 (10 / 10) | 100 % | 100 % | 100 % | 100 % |
+| Rectangle | 25 (10 / 15) | 88.0 % | 100 % | 80.0 % | 88.9 % |
+| **All** | **45 (20 / 25)** | **93.3 %** | **100 %** | **88.0 %** | **93.6 %** |
+
+No good part was rejected (0 false positives). Three defective rectangles were missed.
+
+**Full system (thesis evaluation)**[^thesis]: **96.7 %** grasp-and-sort success. Average cycle time
+dropped from **63 s to 41.2 s** after the motion sequence, waits and detection flow were reworked.
+
+**Digital twin.** The twin uses the same poses and grasp table as the robot, and CI checks that they
+stay in sync. Over 40 random layouts it picks the cube and cylinder 100 % of the time. It also shows
+that the rectangle's 25 mm grasp height is marginal; see the
+[what-if analysis](digital_twin/README.md#what-if-analysis-rectangle-grasp-height).
+
+[^thesis]: Reported from the thesis experiments. The raw logs for these two numbers are not part of this repository.
+
+---
+
+## How it works
+
+```mermaid
+flowchart LR
+    CAM["RealSense D435i<br/>(eye-in-hand)<br/>RGB + aligned depth"] --> PER
+
+    subgraph PER["perception/foundationpose_ros_multi.py"]
+        direction TB
+        S["SAM segmentation<br/>inside image ROI"] --> M["Mesh matching<br/>(cube / rectangle / cylinder)"]
+        M --> FP["FoundationPose<br/>6-DoF register + track"]
+        M --> AD["Defect checks vs.<br/>calibrated baseline"]
+    end
+
+    PER -- "/pose_estimation/detected_objects<br/>Detection3DArray" --> TF
+    PER -- "/anomaly_detection/result" --> TF
+    TF["fp_publish_detObjects_to_base_rpy<br/>25-sample averaging · TF to link_base<br/>grasp feasibility"] -- "/transformed_detected_objects<br/>(JSON)" --> GR
+    GR["fp_grasp_xarm_api<br/>per-object grasp table · retries"] -- "/xarm/set_position<br/>/xarm/set_gripper_position" --> ARM["xArm5 + gripper"]
+    GR -- "/robot/ready_for_detection" --> PER
+    GR -. same sequence .-> DT["MuJoCo digital twin"]
+```
+
+### 1. Perception and defect detection
+
+`perception/foundationpose_ros_multi.py` extends the multi-object node from
+[FoundationPoseROS2](https://github.com/ammar-n-abbas/FoundationPoseROS2):
+
+* **Attention gating.** Only masks whose centroid falls inside a fixed image ROI are processed, so
+  the bins and the fixtures around the work area are never treated as parts.
+* **Calibration, not training.** For each part type, the operator clicks one known-GOOD sample. The
+  node captures it from 5 views, moving the robot through small wrist offsets, and stores the median
+  and range of every statistic in `fp_calibration.json`.
+* **Six independent checks.** If any check fails, the part is a DEFECT:
+
+  | Check | Catches | Signal |
+  |---|---|---|
+  | Void ratio | through-holes | share of mask pixels ≥ 4 cm deeper than the top surface (seeing through the part) |
+  | Solidity | notches, bites, chipped edges | contour area / convex-hull area |
+  | Depth IQR / std | gouges, surface damage | spread of depth values on the part |
+  | Centre-edge depth | dents, material removal | depth profile from centre to edge |
+  | Convexity defects | corner cut-outs | depth of contour defects vs. hull |
+  | Inner holes | through-holes | holes in the contour hierarchy |
+
+  Each threshold adapts to that part's own baseline, with an absolute floor and cap. For example,
+  the void-ratio limit is set relative to the baseline because the cylinder's normal void ratio
+  (15.6 %) was higher than the old fixed limit (12 %).
+
+### 2. Transform node
+
+`src/foundationpose_bridge/foundationpose_bridge/fp_publish_detObjects_to_base_rpy.py`
+
+* Combines 25 detections per part. Positions and the quality score use the median, and
+  orientations use the **Markley quaternion average** (eigenvector method).
+* Transforms the pose from `camera_color_optical_frame` to `link_base` through the easy_handeye2
+  eye-in-hand calibration.
+* Accepts an anomaly decision only if it arrived *after* the observation window opened. A long fixed
+  delay used to cause a race with the perception node's 25-frame decision.
+* Checks whether the part can be gripped from roll and pitch, and remaps the yaw for parts lying on
+  their side.
+
+### 3. Grasp node
+
+`src/foundationpose_bridge/foundationpose_bridge/fp_grasp_xarm_api.py`
+
+* Uses a per-object grasp table: grasp height, XY offset, gripper width and fixed yaw for the cube,
+  rectangle and cylinder.
+* Runs approach → descend → close → lift → bin high → bin low → release → retreat, with collision
+  sensitivity switched off near the table and bins.
+* Retries once after error recovery. On a **C31** (collision) error it rotates the yaw, lifts Z and
+  tries again before resetting the cycle.
+* Signals `/robot/ready_for_detection` once it is back at the inspection pose, which closes the loop.
+
+### 4. Digital twin (`digital_twin/`)
+
+This is a MuJoCo model of the whole cell. It includes the xArm5 kinematics and meshes from
+`xarm_description`, the xArm gripper linkage, and the D435i placed at the **calibrated** hand-eye
+pose. The cell also has the inspection ROI projected onto the table, the three parts built from
+their measured meshes, and both bins. Its `VirtualXArm` takes the same commands as
+`/xarm/set_position` and `/xarm/set_gripper_position`, and `sorting.py` ports the grasp node line by
+line. The twin also covers:
+
+* **Video and viewer**: `run_twin.py --record demo.mp4` or `--viewer`.
+* **Monte-Carlo and what-if runs**: `--trials 40 --scenario random --pose-noise-mm 3 --set rectangle.z_grasp=20`.
+* **Live mirror** of the real robot over ROS 2: `ros2_mirror.py`.
+
+See [digital_twin/README.md](digital_twin/README.md).
+
+<p align="center">
+  <img src="docs/images/real_vs_twin.jpg" width="90%" alt="Real camera vs twin camera"/>
+  <br/><sub>Real wrist camera (left) and twin wrist camera (right): the same ROI and the same
+  gripper-finger edges at the top suggest the calibrated camera model matches the hardware.</sub>
+</p>
+
+---
+
+## Repository layout
+
+```
+xarm_ros2_ws/
+├── perception/                     # FoundationPose + SAM node with defect detection
+│   ├── foundationpose_ros_multi.py
+│   ├── roi_select.py               # pick the inspection ROI on a live RealSense frame
+│   ├── cam_2_base_transform.py     # TF / quaternion helpers
+│   ├── demo_data/                  # cube, rectangle, cylinder meshes (.obj)
+│   └── config/fp_calibration.json  # example calibration baseline
+├── src/
+│   ├── foundationpose_bridge/      # ROS 2 package (this project)
+│   │   ├── foundationpose_bridge/  # transform node + grasp node
+│   │   ├── launch/                 # robot + camera + TF launch, grasp launch
+│   │   └── config/                 # hand-eye calibration result
+│   └── third_party/                # xarm_ros2, realsense-ros, aruco_ros, easy_handeye2 (vendored)
+├── digital_twin/                   # MuJoCo twin, CLI, ROS 2 mirror, tests
+├── results/
+│   ├── metrics/                    # labelled detection sessions (JSON)
+│   └── summarize_metrics.py
+└── docs/
+    ├── RUNNING.md                  # full real-robot run guide
+    └── images/
+```
+
+## Getting started
+
+**Simulation only (any machine, no ROS):**
 
 ```bash
-conda activate foundationpose_ros
-source /opt/ros/humble/setup.bash
-source ~/FoundationPoseROS2/install/setup.bash
-source ~/xarm_ros2_ws/install/setup.bash
-export ROS_DOMAIN_ID=0
-export FASTRTPS_DEFAULT_PROFILES_FILE=~/fastdds.xml
-# Only for FoundationPose Python script:
-export PATH=/usr/local/cuda-12.8/bin:${PATH}
+pip install -r digital_twin/requirements.txt
+python digital_twin/run_twin.py --viewer          # or --record demo.mp4 on a headless machine
+```
 
-====================================================
-2. START REALSENSE D435i (RGB-D + aligned depth)
-====================================================
-conda activate foundationpose_ros && \
-source /opt/ros/humble/setup.bash && \
-source ~/FoundationPoseROS2/install/setup.bash && \
-source ~/xarm_ros2_ws/install/setup.bash && \
-export ROS_DOMAIN_ID=0 && \
-export FASTRTPS_DEFAULT_PROFILES_FILE=~/fastdds.xml && \
-ros2 launch realsense2_camera rs_launch.py \
-  enable_rgbd:=true \
-  enable_sync:=true \
-  align_depth.enable:=true \
-  enable_color:=true \
-  enable_depth:=true \
-  pointcloud.enable:=true
+**Real robot:** Ubuntu 22.04, ROS 2 Humble, an NVIDIA GPU, an xArm5 with the xArm Gripper, and a
+RealSense D435i.
 
-====================================================
-3. RUN FOUNDATIONPOSE (multi-object)
-====================================================
-conda activate foundationpose_ros && \
-source /opt/ros/humble/setup.bash && \
-source ~/FoundationPoseROS2/install/setup.bash && \
-source ~/xarm_ros2_ws/install/setup.bash && \
-export ROS_DOMAIN_ID=0 && \
-export FASTRTPS_DEFAULT_PROFILES_FILE=~/fastdds.xml && \
-export PATH=/usr/local/cuda-12.8/bin:${PATH} && \
-python ./foundationpose_ros_multi.py
+```bash
+cd ~/xarm_ros2_ws && colcon build --symlink-install && source install/setup.bash
+ros2 launch foundationpose_bridge fp_detObj_to_robot_api_launch.py robot_type:=xarm dof:=5 robot_ip:=<ROBOT_IP>
+ros2 launch foundationpose_bridge fp_grasp_xarm_launch.py robot_type:=xarm dof:=5
+python ./foundationpose_ros_multi.py   # from the FoundationPoseROS2 checkout
+```
 
-4. ROBOT BRIDGE (for grasping)
-====================================================
-Terminal A — publish detected objects in /base frame:
-ros2 run foundationpose_bridge fp_publish_detObjects_to_base_rpy
-Terminal B — xArm5 grasp execution API:
-ros2 run foundationpose_bridge fp_grasp_xarm_api
+The full walkthrough covers FoundationPose setup, hand-eye calibration, the calibration UI and
+metrics collection: **[docs/RUNNING.md](docs/RUNNING.md)**.
 
-====================================================
-5. OPTIONAL: LAUNCH EVERYTHING (one command)
-====================================================
-ros2 launch foundationpose_bridge foundationpose_bridge_launch.py \
-  robot_ip:=192.168.1.000
+## Tech stack
 
-====================================================
-KILL BACKGROUND ROS PROCESSES
-====================================================
-ros2 daemon stop
+| Area | Tools |
+|---|---|
+| Robot | uFactory xArm5, xArm Gripper, `xarm_ros2` (xarm_api services) |
+| Sensing | Intel RealSense D435i (`realsense-ros`), eye-in-hand calibration (`easy_handeye2`, `aruco_ros`) |
+| Perception | FoundationPose (NVlabs), SAM (Ultralytics), OpenCV, trimesh |
+| Middleware | ROS 2 Humble, TF2, vision_msgs |
+| Simulation | MuJoCo 3 (MJCF, MjSpec, offscreen RGB-D and segmentation rendering) |
+| Tooling | Python 3.10, pytest, GitHub Actions |
+
+## Limitations and next steps
+
+* Each part type needs its own mesh and a one-time GOOD calibration. Defect checks are geometric,
+  so colour or texture defects are not detected.
+* A fixed yaw per part type is used for grasping, so parts are expected roughly square to the robot.
+* The perception node is a single large script. Splitting it into a ROS 2 package with parameters
+  instead of module constants would make it easier to reuse.
+* Next for the twin: calibrate the table height and TCP offset from a few measured robot poses, and
+  feed its simulated RGB-D into the real perception node for end-to-end tests in simulation.
+
+## Acknowledgements
+
+[FoundationPose](https://github.com/NVlabs/FoundationPose) (NVlabs) ·
+[FoundationPoseROS2](https://github.com/ammar-n-abbas/FoundationPoseROS2) ·
+[xarm_ros2](https://github.com/xArm-Developer/xarm_ros2) (UFACTORY) ·
+[realsense-ros](https://github.com/IntelRealSense/realsense-ros) ·
+[easy_handeye2](https://github.com/marcoesposito1988/easy_handeye2) ·
+[aruco_ros](https://github.com/pal-robotics/aruco_ros) ·
+[MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie) (xArm gripper model).
+Third-party packages in `src/third_party/` keep their original licenses.
+
+## Author
+
+**Shahriar Tasnim**. Graduate robotics project, Robotics and Intelligent Control Systems (RICS) Lab,
+Lamar University.
