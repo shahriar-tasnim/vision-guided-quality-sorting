@@ -135,6 +135,9 @@ line. The twin also covers:
 * **Video and viewer**: `run_twin.py --record demo.mp4` or `--viewer`.
 * **Monte-Carlo and what-if runs**: `--trials 40 --scenario random --pose-noise-mm 3 --set rectangle.z_grasp=20`.
 * **Live mirror** of the real robot over ROS 2: `ros2_mirror.py`.
+* **New parts**: any mesh added to `perception/demo_data/` for FoundationPose can also be simulated,
+  so grasp settings can be tuned before the robot touches the part
+  ([how to add an object](docs/RUNNING.md#6-adding-a-new-object)).
 
 See [digital_twin/README.md](digital_twin/README.md).
 

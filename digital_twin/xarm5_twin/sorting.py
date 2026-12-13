@@ -113,7 +113,10 @@ class SortingCell:
             bin_high, bin_low, bin_name = C.BIN_DEFECT_HIGH, C.BIN_DEFECT_LOW, "DEFECT"
         else:
             bin_high, bin_low, bin_name = C.BIN_GOOD_HIGH, C.BIN_GOOD_LOW, "GOOD"
-        config = C.GRASP_CONFIGS.get((obj["Name"] or "").lower(), C.DEFAULT_GRASP_CONFIG)
+        config = C.GRASP_CONFIGS.get((obj["Name"] or "").lower())
+        if config is None:  # same fallback as the real node
+            config = C.DEFAULT_GRASP_CONFIG
+            self.log(f"No GRASP_CONFIGS entry for '{obj['Name']}', using DEFAULT_GRASP_CONFIG")
         yaw_override = config.get("yaw_override")
         base_yaw_deg = yaw_override if yaw_override is not None else obj["Yaw_deg"]
         self.log(f"Grasping {obj['Name']} [{bin_name}] at [{obj['X']:.0f}, {obj['Y']:.0f}] mm, "

@@ -128,12 +128,17 @@ class SimWristCamera:
             r.close()
 
 
-def _body_rpy_deg(data: mujoco.MjData, body_id: int):
-    R = data.xmat[body_id].reshape(3, 3)
+def _reported_pose(data: mujoco.MjData, body_id: int, offset: np.ndarray):
+    """Pose perception would publish: body pose x offset (mesh frame -> oriented-bbox centre)."""
+    T = np.eye(4)
+    T[:3, :3] = data.xmat[body_id].reshape(3, 3)
+    T[:3, 3] = data.xpos[body_id]
+    T = T @ offset
+    R = T[:3, :3]
     pitch = math.asin(-max(-1.0, min(1.0, R[2, 0])))
     roll = math.atan2(R[2, 1], R[2, 2])
     yaw = math.atan2(R[1, 0], R[0, 0])
-    return math.degrees(roll), math.degrees(pitch), math.degrees(yaw)
+    return T[:3, 3].copy(), math.degrees(roll), math.degrees(pitch), math.degrees(yaw)
 
 
 def detect_objects(model: mujoco.MjModel, data: mujoco.MjData, camera: SimWristCamera,
@@ -156,10 +161,9 @@ def detect_objects(model: mujoco.MjModel, data: mujoco.MjData, camera: SimWristC
         if not (x0 <= cu <= x1 and y0 <= cv <= y1):   # ROI gating, as in the real node
             continue
         bid = model.body(p.body_name).id
-        pos = data.xpos[bid].copy()
+        pos, roll, pitch, yaw = _reported_pose(data, bid, p.detection_frame())
         if pose_noise_mm > 0:
             pos[:2] += np.array([rng.gauss(0, pose_noise_mm), rng.gauss(0, pose_noise_mm)]) / 1000.0
-        roll, pitch, yaw = _body_rpy_deg(data, bid)
         grasp, adj_roll, adj_yaw = check_grasp_feasibility(roll, pitch, yaw)
         is_defect = p.label.upper() == "DEFECT"
         if flip_label_prob > 0 and rng.random() < flip_label_prob:

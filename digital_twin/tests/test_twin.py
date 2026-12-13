@@ -93,3 +93,48 @@ def test_mirror_fk_matches_ik():
     scn = mujoco.MjvScene(twin.model, maxgeom=10)
     twin.draw_detections(scn)
     assert scn.ngeom == 1
+
+
+def _write_hex_prism(path, across_corners=0.050, height=0.035, offset=(0.01, -0.02, -0.005)):
+    """A hexagonal 'nut' with an off-centre origin, like an arbitrary CAD/scan export."""
+    R = across_corners / 2
+    ring = [(R * math.cos(k * math.pi / 3), R * math.sin(k * math.pi / 3)) for k in range(6)]
+    V = [(x + offset[0], y + offset[1], z + offset[2]) for z in (0.0, height) for x, y in ring]
+    F = []
+    for k in range(6):
+        a, b = k + 1, (k + 1) % 6 + 1
+        F += [(a, b, b + 6), (a, b + 6, a + 6)]
+    for k in range(1, 5):
+        F += [(1, k + 2, k + 1), (7, k + 7, k + 8)]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(f"v {x:.6f} {y:.6f} {z:.6f}\n" for x, y, z in V) +
+                    "".join(f"f {a} {b} {c}\n" for a, b, c in F))
+
+
+def test_new_object_from_mesh_folder(tmp_path):
+    """Dropping <name>/<name>.obj into the mesh folder is enough to simulate a new part."""
+    from xarm5_twin.scene import PartSpec, available_kinds
+
+    _write_hex_prism(tmp_path / "hexnut" / "hexnut.obj")
+    assert "hexnut" in available_kinds(tmp_path)
+
+    parts = [PartSpec("hexnut", 260.0, 60.0, 0.0, "DEFECT")]
+    model = build_cell(parts, mesh_dir=tmp_path)
+    data = mujoco.MjData(model)
+    robot = VirtualXArm(model, data)
+    robot.reset_to(C.INSPECTION_POSITION)
+    robot.set_gripper_position(C.GRIPPER_OPEN)
+    cam = SimWristCamera(model, 320, 180)
+
+    # perception reports the oriented-bbox centre, like FoundationPose (pose @ inv(to_origin))
+    dets, *_ = detect_objects(model, data, cam, parts)
+    det = dets["Object_1"]
+    assert [det["X"] * 1000, det["Y"] * 1000, det["Z"] * 1000] == pytest.approx([260, 60, 17.5], abs=1.5)
+    assert det["Grasp"] is True
+
+    C.GRASP_CONFIGS["hexnut"] = dict(C.DEFAULT_GRASP_CONFIG, z_grasp=15.0, gripper_pos=320.0)
+    try:
+        report = SortingCell(model, data, robot, cam, parts).run_cycle(random.Random(0))
+        assert report.outcomes[0].final_bin == "DEFECT", report.log
+    finally:
+        del C.GRASP_CONFIGS["hexnut"]

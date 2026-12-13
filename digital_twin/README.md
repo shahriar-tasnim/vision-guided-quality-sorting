@@ -36,10 +36,29 @@ python run_twin.py --viewer                          # interactive MuJoCo viewer
 python run_twin.py --record twin.mp4                 # video with wrist-camera picture-in-picture
 python run_twin.py --save-wrist wrist.png --json detections.json
 python run_twin.py --trials 40 --scenario random --pose-noise-mm 3   # Monte-Carlo
-python -m pytest                                     # 24 tests, about 5 s
+python -m pytest                                     # 25 tests, about 5 s
 ```
 
 Headless machines render through EGL automatically. No ROS installation is needed.
+
+## New objects
+
+The twin reads meshes from `perception/demo_data/<name>/<name>.obj|stl`, the same folder FoundationPose
+uses. Any part you add for the real robot can therefore be simulated without extra steps. In this
+example, `hexnut` stands for your new part's mesh name:
+
+```bash
+python run_twin.py --list-objects                     # what the twin knows + which have a grasp config
+python run_twin.py --parts hexnut@280,60:DEFECT cube@330,-40 \
+    --set hexnut.z_grasp=15 --set hexnut.gripper_pos=320   # --set creates the entry for a new part
+python run_twin.py --kinds hexnut,cube,cylinder --trials 20 --pose-noise-mm 3 \
+    --set hexnut.z_grasp=15 --set hexnut.gripper_pos=320
+```
+
+Mesh parts are reported at the centre of their oriented bounding box, the same way
+`foundationpose_ros_multi.py` reports them (`pose @ inv(to_origin)`). The grasp-feasibility check
+therefore behaves as it would on the robot. The full checklist for adding a part to both the robot
+and the twin is in [docs/RUNNING.md](../docs/RUNNING.md#6-adding-a-new-object).
 
 ## What-if analysis: rectangle grasp height
 

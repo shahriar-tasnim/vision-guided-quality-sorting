@@ -21,6 +21,7 @@ Usage (run from the FoundationPoseROS2 checkout, see docs/RUNNING.md)
     python3 foundationpose_ros_multi.py                          # detect + sort
     python3 foundationpose_ros_multi.py --calibration_views 5    # number of calibration views
     python3 foundationpose_ros_multi.py --reset_calibration      # start calibration from scratch
+    python3 foundationpose_ros_multi.py --add_objects            # keep saved calibration, calibrate new parts
     python3 foundationpose_ros_multi.py --collect_metrics        # label each decision g/d -> thesis_metrics/
     python3 foundationpose_ros_multi.py --save_images            # save annotated decision images
 """
@@ -126,6 +127,8 @@ parser.add_argument('--calibration_views', type=int, default=CALIBRATION_VIEWS, 
 parser.add_argument('--decision_frames', type=int, default=DECISION_FRAMES)
 parser.add_argument('--quality_threshold', type=float, default=QUALITY_THRESHOLD)
 parser.add_argument('--reset_calibration', action='store_true', help='Delete existing calibration')
+parser.add_argument('--add_objects', action='store_true',
+                    help='Keep the saved calibration but open the calibration screen to add new objects')
 parser.add_argument('--collect_metrics', action='store_true', help='Enable thesis metrics collection with manual labeling')
 parser.add_argument('--save_images', action='store_true', help='Save annotated PNG on each detection decision')
 args = parser.parse_args()
@@ -556,7 +559,7 @@ class CalibratedPoseEstimationNode(Node):
             
             self.get_logger().info(f"Loaded {loaded_count} calibration(s)")
             
-            if self.configured_objects:
+            if self.configured_objects and not args.add_objects:
                 self.setup_complete = True
                 self.robot_ready = True
                 self.last_activity_time = time.time()

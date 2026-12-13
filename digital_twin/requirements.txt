@@ -1,5 +1,6 @@
 mujoco>=3.3
 numpy
 opencv-python-headless
+trimesh
 imageio[ffmpeg]
 pytest

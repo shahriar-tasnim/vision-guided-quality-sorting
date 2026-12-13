@@ -42,19 +42,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from xarm5_twin import cell_config as C  # noqa: E402
 from xarm5_twin.perception import SimWristCamera  # noqa: E402
 from xarm5_twin.robot import VirtualXArm  # noqa: E402
-from xarm5_twin.scene import build_cell, default_parts, random_parts  # noqa: E402
+from xarm5_twin.scene import (available_kinds, build_cell, default_parts, find_meshes,  # noqa: E402
+                              parse_parts, random_parts)
 from xarm5_twin.sorting import SortingCell  # noqa: E402
 
 
 # ----------------------------------------------------------------------------- helpers
-def apply_overrides(items: list[str]) -> None:
-    """--set rectangle.z_grasp=20  (keys of GRASP_CONFIGS)."""
+def apply_overrides(items: list[str], known_kinds: list[str]) -> None:
+    """--set rectangle.z_grasp=20 ; for a new object, --set hexnut.gripper_pos=380 creates its entry."""
     for item in items:
         key, _, value = item.partition("=")
         kind, _, field = key.partition(".")
-        if kind not in C.GRASP_CONFIGS or field not in C.GRASP_CONFIGS[kind]:
-            raise SystemExit(f"--set: unknown key '{key}'. Valid: <cube|rectangle|cylinder>."
-                             f"<{'|'.join(C.DEFAULT_GRASP_CONFIG)}>")
+        if field not in C.DEFAULT_GRASP_CONFIG or kind not in known_kinds:
+            raise SystemExit(f"--set: unknown key '{key}'. Use <object>.<field> with object in {known_kinds} "
+                             f"and field in {list(C.DEFAULT_GRASP_CONFIG)}")
+        if kind not in C.GRASP_CONFIGS:
+            C.GRASP_CONFIGS[kind] = dict(C.DEFAULT_GRASP_CONFIG)
+            print(f"new grasp entry for '{kind}' (starting from DEFAULT_GRASP_CONFIG)")
         C.GRASP_CONFIGS[kind][field] = float(value)
         print(f"override: GRASP_CONFIGS['{kind}']['{field}'] = {float(value)}")
 
@@ -134,8 +138,8 @@ class ViewerSync:
             time.sleep(lag)
 
 
-def make_cell(parts, hook=None, frame_rate=30.0, cam_size=(1280, 720)):
-    model = build_cell(parts)
+def make_cell(parts, hook=None, frame_rate=30.0, cam_size=(1280, 720), mesh_dir=None):
+    model = build_cell(parts, mesh_dir=mesh_dir)
     data = mujoco.MjData(model)
     robot = VirtualXArm(model, data, frame_hook=hook, frame_rate=frame_rate)
     robot.reset_to(C.INSPECTION_POSITION)
@@ -145,10 +149,19 @@ def make_cell(parts, hook=None, frame_rate=30.0, cam_size=(1280, 720)):
 
 
 # ----------------------------------------------------------------------------- modes
+def choose_parts(args, rng):
+    if args.parts:
+        return parse_parts(args.parts)
+    if args.scenario == "random" or args.kinds:
+        kinds = args.kinds.split(",") if args.kinds else None
+        return random_parts(rng, n=args.n_parts or (len(kinds) if kinds else 3), kinds=kinds)
+    return default_parts()
+
+
 def run_single(args) -> None:
     rng = random.Random(args.seed)
-    parts = default_parts() if args.scenario == "default" else random_parts(rng)
-    model, data, robot, cell = make_cell(parts, frame_rate=args.fps)
+    parts = choose_parts(args, rng)
+    model, data, robot, cell = make_cell(parts, frame_rate=args.fps, mesh_dir=args.mesh_dir)
     writer = None
     if args.record:
         writer = VideoWriter(model, Path(args.record), args.width, args.height, args.fps, args.camera)
@@ -189,8 +202,8 @@ def run_trials(args) -> None:
     rows = []
     t_wall = time.time()
     for i in range(args.trials):
-        parts = default_parts() if args.scenario == "default" else random_parts(rng)
-        _, _, _, cell = make_cell(parts, cam_size=(640, 360))
+        parts = choose_parts(args, rng)
+        _, _, _, cell = make_cell(parts, cam_size=(640, 360), mesh_dir=args.mesh_dir)
         rep = cell.run_cycle(rng, pose_noise_mm=args.pose_noise_mm, flip_label_prob=args.flip_label_prob)
         rows.extend(rep.outcomes)
         ok = sum(o.sorted_correctly for o in rep.outcomes)
@@ -203,7 +216,7 @@ def run_trials(args) -> None:
     print(f"sorted into right bin  : {sum(o.sorted_correctly for o in rows) / max(n, 1):.1%}")
     if rows:
         print(f"motion time per part   : {statistics.mean(o.motion_time_s for o in rows):.1f} s (sim)")
-    for kind in ("cube", "rectangle", "cylinder"):
+    for kind in sorted({o.kind for o in rows}):
         ks = [o for o in rows if o.kind == kind]
         if ks:
             print(f"  {kind:9s}: {sum(o.final_bin in ('GOOD', 'DEFECT') for o in ks)}/{len(ks)} picked")
@@ -213,6 +226,12 @@ def run_trials(args) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--scenario", choices=["default", "random"], default="default")
+    ap.add_argument("--parts", nargs="+", metavar="NAME@X,Y[,YAW][:LABEL]",
+                    help="explicit layout in mm, e.g. cube@235,70 hexnut@300,120,0:DEFECT")
+    ap.add_argument("--kinds", help="comma-separated objects for random layouts, e.g. cube,hexnut")
+    ap.add_argument("--n-parts", type=int, default=0, help="parts per random layout")
+    ap.add_argument("--mesh-dir", help="folder with <name>/<name>.obj meshes (default: perception/demo_data)")
+    ap.add_argument("--list-objects", action="store_true", help="list known objects and exit")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--trials", type=int, default=0, help="run N headless cycles and print statistics")
     ap.add_argument("--record", help="write a video (.mp4 or .gif)")
@@ -230,7 +249,15 @@ def main() -> None:
     ap.add_argument("--json", help="save detections (same schema as /transformed_detected_objects) + outcomes")
     args = ap.parse_args()
 
-    apply_overrides(args.set)
+    kinds = available_kinds(args.mesh_dir)
+    if args.list_objects:
+        meshes = find_meshes(args.mesh_dir)
+        for k in kinds:
+            src = "primitive" if k in C.PARTS else str(meshes[k])
+            cfg = "yes" if k in C.GRASP_CONFIGS else "no (uses DEFAULT_GRASP_CONFIG)"
+            print(f"{k:12s} grasp config: {cfg:32s} {src}")
+        return
+    apply_overrides(args.set, kinds)
     if args.trials > 0:
         run_trials(args)
     else:

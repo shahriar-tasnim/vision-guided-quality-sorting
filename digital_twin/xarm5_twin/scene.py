@@ -1,11 +1,21 @@
-"""Build the sorting-cell model: robot + table + bins + inspection ROI + parts."""
+"""Build the sorting-cell model: robot + table + bins + inspection ROI + parts.
+
+Parts come from two places:
+
+* ``cell_config.PARTS``: the three thesis parts as exact primitives (box / cylinder).
+* Any mesh in ``perception/demo_data/<name>/<name>.obj|.stl``, which is the same folder
+  FoundationPose loads. To add a new object to the real system *and* the twin, drop its
+  mesh there.
+"""
 
 from __future__ import annotations
 
 import math
 import random
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
+from typing import Optional
 
 import mujoco
 import numpy as np
@@ -15,19 +25,73 @@ from .kinematics import XArm5IK
 
 MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
 SCENE_XML = MODELS_DIR / "scene.xml"
+DEFAULT_MESH_DIR = Path(__file__).resolve().parents[2] / "perception" / "demo_data"
 
 HOME_Q_GUESS = np.array([0.0, -0.3, -1.2, 1.5, 0.0])
 
+_MESH_COLOURS = [(0.85, 0.55, 0.10, 1.0), (0.55, 0.25, 0.65, 1.0), (0.10, 0.60, 0.65, 1.0),
+                 (0.75, 0.70, 0.15, 1.0), (0.45, 0.45, 0.50, 1.0)]
 
+
+# ------------------------------------------------------------------------------------------
+# Mesh-based parts
+# ------------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class MeshPart:
+    name: str
+    path: Path
+    vertices: np.ndarray        # (N, 3) in the mesh frame, metres
+    to_origin: np.ndarray       # 4x4, same as FoundationPose: mesh frame -> oriented-bbox frame
+    extents: np.ndarray         # oriented-bbox size (m)
+
+    @property
+    def center_in_mesh(self) -> np.ndarray:
+        """Pose of the oriented-bbox centre in the mesh frame (what perception publishes)."""
+        return np.linalg.inv(self.to_origin)
+
+
+def find_meshes(mesh_dir: Optional[Path] = None) -> dict[str, Path]:
+    """Same discovery rule as perception/foundationpose_ros_multi.py: demo_data/**/*.obj|stl."""
+    mesh_dir = Path(mesh_dir) if mesh_dir else DEFAULT_MESH_DIR
+    if not mesh_dir.is_dir():
+        return {}
+    found = {}
+    for pattern in ("**/*.obj", "**/*.stl", "**/*.STL"):
+        for p in sorted(mesh_dir.glob(pattern)):
+            found.setdefault(p.stem, p)
+    return found
+
+
+@lru_cache(maxsize=None)
+def load_mesh_part(path: str) -> MeshPart:
+    import trimesh  # only needed for mesh parts
+
+    mesh = trimesh.load(path, force="mesh")
+    to_origin, extents = trimesh.bounds.oriented_bounds(mesh)
+    if float(np.max(extents)) > 1.0:
+        raise ValueError(f"{path}: mesh looks like it is in millimetres (extent {np.max(extents):.1f}). "
+                         "FoundationPose and the twin expect metres.")
+    return MeshPart(Path(path).stem, Path(path), np.asarray(mesh.vertices, dtype=float),
+                    np.asarray(to_origin, dtype=float), np.asarray(extents, dtype=float))
+
+
+def available_kinds(mesh_dir: Optional[Path] = None) -> list[str]:
+    return sorted(set(C.PARTS) | set(find_meshes(mesh_dir)))
+
+
+# ------------------------------------------------------------------------------------------
+# Part placement
+# ------------------------------------------------------------------------------------------
 @dataclass
 class PartSpec:
     """One part on the table. Positions are in the robot base frame, millimetres."""
 
-    kind: str  # "cube" | "rectangle" | "cylinder"
+    kind: str  # "cube" | "rectangle" | "cylinder" | any mesh name in perception/demo_data
     x_mm: float
     y_mm: float
     yaw_deg: float = 0.0
     label: str = "GOOD"  # ground truth: "GOOD" | "DEFECT"
+    mesh: Optional[MeshPart] = None  # filled in by build_cell for mesh parts
 
     @property
     def body_name(self) -> str:
@@ -35,8 +99,28 @@ class PartSpec:
 
     @property
     def height(self) -> float:
+        if self.mesh is not None:
+            return float(np.ptp(self.mesh.vertices[:, 2]))
         p = C.PARTS[self.kind]
         return p["size"][2] if p["shape"] == "box" else p["size"][1]
+
+    def detection_frame(self) -> np.ndarray:
+        """4x4 offset from the body frame to the point/axes that perception reports."""
+        return self.mesh.center_in_mesh if self.mesh is not None else np.eye(4)
+
+
+def parse_parts(items: list[str]) -> list[PartSpec]:
+    """``name@x,y[,yaw][:GOOD|DEFECT]``, e.g. ``hexnut@300,120,15:DEFECT``."""
+    parts = []
+    for item in items:
+        spec, _, label = item.partition(":")
+        name, _, coords = spec.partition("@")
+        vals = [float(v) for v in coords.split(",")] if coords else []
+        if len(vals) not in (2, 3):
+            raise ValueError(f"bad part '{item}', expected name@x,y[,yaw][:LABEL]")
+        parts.append(PartSpec(name, vals[0], vals[1], vals[2] if len(vals) == 3 else 0.0,
+                              (label or "GOOD").upper()))
+    return parts
 
 
 def _quat_z(yaw_rad: float) -> list[float]:
@@ -68,35 +152,65 @@ def roi_on_table(model: mujoco.MjModel) -> np.ndarray:
     return np.array(corners)
 
 
-def _add_part(spec: mujoco.MjSpec, part: PartSpec) -> None:
+_COMMON_CONTACT = dict(friction=[1.0, 0.02, 0.001], condim=4, solref=[0.004, 1],
+                       solimp=[0.95, 0.99, 0.001, 0.5, 2])
+
+
+def _add_defect_markers(body, h_top: float, top_xy=(0.0, 0.0), corner_xy=None) -> None:
+    """Visual-only defect: a through-hole on the top face plus a chipped-corner marker."""
+    dark = [0.05, 0.05, 0.05, 1.0]
+    body.add_geom(type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[0.009, 0.0008, 0],
+                  pos=[top_xy[0] + 0.008, top_xy[1] - 0.006, h_top], rgba=dark,
+                  contype=0, conaffinity=0, density=0, group=1)
+    if corner_xy is not None:
+        body.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.008, 0.008, 0.0008],
+                      pos=[corner_xy[0], corner_xy[1], h_top], rgba=dark,
+                      contype=0, conaffinity=0, density=0, group=1)
+
+
+def _add_primitive_part(spec: mujoco.MjSpec, part: PartSpec) -> None:
     p = C.PARTS[part.kind]
     h = part.height
     body = spec.worldbody.add_body(name=part.body_name,
                                    pos=[part.x_mm / 1000, part.y_mm / 1000, h / 2 + 0.0005],
                                    quat=_quat_z(math.radians(part.yaw_deg)))
     body.add_freejoint()
-    common = dict(rgba=list(p["rgba"]), mass=p["mass"], friction=[1.0, 0.02, 0.001], condim=4,
-                  solref=[0.004, 1], solimp=[0.95, 0.99, 0.001, 0.5, 2])
+    common = dict(rgba=list(p["rgba"]), mass=p["mass"], **_COMMON_CONTACT)
     if p["shape"] == "box":
         sx, sy, sz = p["size"]
         body.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[sx / 2, sy / 2, sz / 2], **common)
     else:
         d, hh = p["size"]
         body.add_geom(type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[d / 2, hh / 2, 0], **common)
-
     if part.label.upper() == "DEFECT":
-        # Visual-only defect: a through-hole on the top face plus a chipped edge marker.
-        dark = [0.05, 0.05, 0.05, 1.0]
-        body.add_geom(type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[0.009, 0.0008, 0],
-                      pos=[0.008, -0.006, h / 2], rgba=dark, contype=0, conaffinity=0, density=0, group=1)
-        if p["shape"] == "box":
-            sx, sy, _ = p["size"]
-            body.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.008, 0.008, 0.0008],
-                          pos=[sx / 2 - 0.008, sy / 2 - 0.008, h / 2], rgba=dark,
-                          contype=0, conaffinity=0, density=0, group=1)
+        corner = (p["size"][0] / 2 - 0.008, p["size"][1] / 2 - 0.008) if p["shape"] == "box" else None
+        _add_defect_markers(body, h / 2, corner_xy=corner)
 
 
-def build_cell(parts: list[PartSpec], show_roi: bool = True) -> mujoco.MjModel:
+def _add_mesh_part(spec: mujoco.MjSpec, part: PartSpec, colour) -> None:
+    """Mesh part, body frame == mesh frame (like FoundationPose). Rests on its lowest face."""
+    mp = part.mesh
+    V = mp.vertices
+    yaw = math.radians(part.yaw_deg)
+    c, s = math.cos(yaw), math.sin(yaw)
+    centre_xy = (V[:, :2].min(0) + V[:, :2].max(0)) / 2
+    rot_centre = np.array([c * centre_xy[0] - s * centre_xy[1], s * centre_xy[0] + c * centre_xy[1]])
+    pos = [part.x_mm / 1000 - rot_centre[0], part.y_mm / 1000 - rot_centre[1], -V[:, 2].min() + 0.002]
+    mesh_name = f"mesh_{part.kind}"
+    if mesh_name not in {m.name for m in spec.meshes}:
+        # convex-hull inertia: scanned / CAD meshes are often not watertight
+        spec.add_mesh(name=mesh_name, file=str(mp.path.resolve()),
+                      inertia=mujoco.mjtMeshInertia.mjMESH_INERTIA_CONVEX)
+    body = spec.worldbody.add_body(name=part.body_name, pos=pos, quat=_quat_z(yaw))
+    body.add_freejoint()
+    body.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname=mesh_name, rgba=list(colour), mass=0.08,
+                  **_COMMON_CONTACT)
+    if part.label.upper() == "DEFECT":
+        _add_defect_markers(body, V[:, 2].max() + 0.0002, top_xy=tuple(centre_xy))
+
+
+def build_cell(parts: list[PartSpec], show_roi: bool = True,
+               mesh_dir: Optional[Path] = None) -> mujoco.MjModel:
     spec = mujoco.MjSpec.from_file(str(SCENE_XML))
     if show_roi:
         base_model = spec.compile()
@@ -107,8 +221,17 @@ def build_cell(parts: list[PartSpec], show_roi: bool = True) -> mujoco.MjModel:
                                     fromto=[a[0], a[1], 0.0008, b[0], b[1], 0.0008],
                                     size=[0.0018, 0, 0], rgba=[0.98, 0.85, 0.1, 1],
                                     contype=0, conaffinity=0, group=1)
+    meshes = find_meshes(mesh_dir)
+    mesh_kinds = sorted({p.kind for p in parts if p.kind not in C.PARTS})
     for part in parts:
-        _add_part(spec, part)
+        if part.kind in C.PARTS:
+            _add_primitive_part(spec, part)
+        elif part.kind in meshes:
+            part.mesh = load_mesh_part(str(meshes[part.kind]))
+            _add_mesh_part(spec, part, _MESH_COLOURS[mesh_kinds.index(part.kind) % len(_MESH_COLOURS)])
+        else:
+            raise ValueError(f"unknown part '{part.kind}'. Known: {available_kinds(mesh_dir)} "
+                             f"(meshes are read from {mesh_dir or DEFAULT_MESH_DIR})")
     return spec.compile()
 
 
@@ -122,13 +245,14 @@ def default_parts() -> list[PartSpec]:
 
 
 def random_parts(rng: random.Random, n: int = 3, defect_rate: float = 0.5,
-                 yaw_jitter_deg: float = 3.0, min_gap_mm: float = 110.0) -> list[PartSpec]:
+                 yaw_jitter_deg: float = 3.0, min_gap_mm: float = 110.0,
+                 kinds: Optional[list[str]] = None) -> list[PartSpec]:
     """Random, non-overlapping placements inside a reachable sub-region of the ROI.
 
     Yaw jitter is small because the real grasp table uses a fixed yaw per part
     (``yaw_override``), i.e. parts are expected to be placed roughly square to the robot.
     """
-    kinds = ["cube", "rectangle", "cylinder"]
+    kinds = list(kinds) if kinds else ["cube", "rectangle", "cylinder"]
     rng.shuffle(kinds)
     placed: list[PartSpec] = []
     tries = 0
