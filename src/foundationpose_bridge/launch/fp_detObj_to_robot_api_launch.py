@@ -34,14 +34,8 @@ def launch_setup(context, *args, **kwargs):
         launch_arguments={
             'publish_tf': 'false',
             'align_depth.enable': 'true',
-            # 'camera_name': 'D435i',
-            # 'camera_namespace': 'camera',
         }.items(),
     )
-    
-    # start_find_obj_2d_launch = IncludeLaunchDescription(
-    #     PythonLaunchDescriptionSource(PathJoinSubstitution([FindPackageShare('d435i_xarm_setup'), 'launch', 'start_find_obj_2d.launch.py']))
-    # )
 
     extra_robot_api_params_path = PathJoinSubstitution([FindPackageShare('d435i_xarm_setup'), 'config', 'extra_robot_api_params.yaml'])
     robot_driver_launch = IncludeLaunchDescription(
@@ -70,7 +64,7 @@ def launch_setup(context, *args, **kwargs):
     )
 
     det_objects_node = Node(
-        package='foundationpose_bridge',  # Assume your package name; replace if different
+        package='foundationpose_bridge',
         executable='fp_publish_detObjects_to_base_rpy',
         name='detObjects_to_base_rpy',
         remappings=[
@@ -94,7 +88,6 @@ def launch_setup(context, *args, **kwargs):
 
     return [
         rs_camera_launch,
-        #start_find_obj_2d_launch,
         robot_driver_launch,
         rviz_display_launch,
         publish_handeye_tf_launch,

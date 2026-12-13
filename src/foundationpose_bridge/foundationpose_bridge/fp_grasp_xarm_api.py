@@ -1,15 +1,26 @@
 #!/usr/bin/env python3
 """
-GRASP NODE - IMPROVED RELIABILITY VERSION WITH C31 COLLISION RETRY
+Grasp node: picks each detected part and drops it in the GOOD or DEFECT bin (xArm5).
 
-Key Improvements:
-1. Fixed yaw handling (no double conversion)
-2. Retry mechanism for failed grasps
-3. Better state validation
-4. Improved error recovery with incremental retract
-5. Collision detection management
-6. Cleaner thread handling
-7. C31 COLLISION RETRY: Rotates yaw and adjusts position for continuous retry
+Pipeline position
+    FoundationPose (perception/) -> fp_publish_detObjects_to_base_rpy -> **this node**
+
+Subscribes
+    /transformed_detected_objects  std_msgs/String  JSON dict of parts in link_base (m, deg)
+    /calibration/waypoint          std_msgs/String  robot-assisted multi-view calibration moves
+Publishes
+    /robot/ready_for_detection     std_msgs/Bool    tells perception the arm is back at INSPECTION
+    /calibration/waypoint_reached  std_msgs/Bool
+Calls (xarm_api)
+    /xarm/set_position, /xarm/set_gripper_position, /xarm/set_collision_sensitivity, ...
+
+Behaviour
+    * Per-object grasp table (height, XY offset, gripper width, fixed yaw) in GRASP_CONFIGS.
+    * Approach -> descend -> close -> lift -> bin high -> bin low -> release -> retreat.
+    * One retry after error recovery; on C31 (collision) errors the yaw is rotated and
+      Z lifted for up to C31_MAX_RETRIES attempts before the cycle is reset.
+    * The same constants drive the MuJoCo digital twin (digital_twin/xarm5_twin/cell_config.py);
+      digital_twin/tests/test_config_sync.py keeps the two in sync.
 """
 
 import rclpy
@@ -86,12 +97,7 @@ class FoundationPoseGraspXarmApi(Node):
             "yaw_override": 0.0,  # Degrees
         }
 
-        # # ============ ROBOT POSITIONS ============
-        # self.INSPECTION_POSITION = [200.0, 0.0, 400.0, math.radians(180), 0.0, 0.0]
-        # self.PARALLEL_POSITION = [450.0, 0.0, 400.0, math.radians(180), 0.0, 0.0]
-
         # ============ ROBOT POSITIONS ============
-        #self.INSPECTION_POSITION = [213.0, 9.5, 320.5, math.radians(-180), math.radians(-5.4), math.radians(2.3)]
         self.INSPECTION_POSITION = [124.2, -4.8, 312.7, math.radians(180), math.radians(-16.4), math.radians(-1.7)]
         self.PARALLEL_POSITION = [431.0, 19.0, 329.0, math.radians(-180), math.radians(-4.6), math.radians(2.3)]
         
@@ -635,172 +641,6 @@ class FoundationPoseGraspXarmApi(Node):
             obj_name=obj_name
         )
 
-    # def _grasp_with_c31_retry(self, obj: dict, obj_key: str, config: dict,
-    #                            base_yaw_deg: float, bin_high: List[float], 
-    #                            bin_low: List[float], bin_name: str, obj_name: str) -> bool:
-    #     """
-    #     Attempt grasp with C31 collision error retry logic.
-    #     On C31 error: rotate yaw slightly and adjust position, then retry.
-    #     """
-    #     for retry in range(self.C31_MAX_RETRIES + 1):
-    #         # Calculate adjusted parameters for this attempt
-    #         yaw_adjustment = retry * self.C31_YAW_INCREMENT
-    #         x_adjustment = retry * self.C31_POS_OFFSET_X
-    #         y_adjustment = retry * self.C31_POS_OFFSET_Y
-    #         z_adjustment = retry * self.C31_Z_LIFT
-            
-    #         # Alternate direction of adjustments
-    #         direction = 1 if (retry % 2 == 0) else -1
-    #         yaw_adjustment *= direction
-    #         x_adjustment *= direction
-            
-    #         current_yaw_deg = base_yaw_deg + yaw_adjustment
-    #         current_x = obj["X"] + config["x_offset"] + x_adjustment
-    #         current_y = obj["Y"] + config["y_offset"] + y_adjustment
-    #         current_z_grasp = config["z_grasp"] + z_adjustment
-            
-    #         if retry > 0:
-    #             self.get_logger().warn(f"C31 RETRY {retry}/{self.C31_MAX_RETRIES}: "
-    #                                    f"Yaw={current_yaw_deg:.1f}° (+{yaw_adjustment:.1f}°), "
-    #                                    f"X_adj={x_adjustment:.1f}mm, Y_adj={y_adjustment:.1f}mm, "
-    #                                    f"Z_grasp={current_z_grasp:.1f}mm")
-            
-    #         grasp_yaw_rad = math.radians(current_yaw_deg)
-            
-    #         try:
-    #             # 1. Go to parallel/safe position
-    #             self.current_state = GraspState.APPROACHING
-
-    #             # if not self._move(self.PARALLEL_POSITION, velo=200.0, acc=2000.0):
-    #             #     if self._is_c31_error():
-    #             #         self._handle_c31_recovery()
-    #             #         continue
-    #             #     return False
-    #             # time.sleep(0.3)
-                
-    #             # 2. Approach above object
-    #             approach_pos = [
-    #                 current_x,
-    #                 current_y,
-    #                 current_z_grasp + config["z_approach_offset"],
-    #                 math.radians(180),  # Roll: gripper pointing down
-    #                 0.0,                # Pitch
-    #                 grasp_yaw_rad       # Yaw
-    #             ]
-    #             if not self._move(approach_pos, velo=200.0, acc=2000.0):
-    #             #     if self._is_c31_error():
-    #             #         self._handle_c31_recovery()
-    #             #         continue
-    #                 return False
-    #             # time.sleep(0.3)
-                
-    #             # 3. Open gripper
-    #             self._gripper(self.GRIPPER_OPEN)
-    #             #time.sleep(0.3)
-                
-    #             # 4. Descend to grasp height (with reduced collision sensitivity)
-    #             self.current_state = GraspState.GRASPING
-    #             grasp_pos = [
-    #                 current_x,
-    #                 current_y,
-    #                 current_z_grasp,
-    #                 math.radians(180),
-    #                 0.0,
-    #                 grasp_yaw_rad
-    #             ]
-    #             self._set_collision(0)  # Disable collision during grasp
-    #             #move_success = self._move(grasp_pos, velo=80.0, acc=500.0)
-    #             if not self._move(grasp_pos, velo=80.0, acc=500.0): 
-    #             # if not move_success:
-    #             #     self._set_collision(3)
-    #             #     if self._is_c31_error():
-    #             #         self._handle_c31_recovery()
-    #             #         continue
-    #                  return False
-    #             # time.sleep(0.3)
-                
-    #             # 5. Close gripper
-    #             if not self._gripper(config["gripper_pos"]):
-    #                 self.get_logger().warn("Gripper close may have failed")
-    #             time.sleep(0.15)
-                
-    #             # 6. Lift object
-    #             self.current_state = GraspState.LIFTING
-    #             if not self._move(approach_pos, velo=200.0, acc=2500.0):
-    #             #     self._set_collision(3)
-    #             #     self._gripper(self.GRIPPER_OPEN)
-    #             #     if self._is_c31_error():
-    #             #         self._handle_c31_recovery()
-    #             #         continue
-    #                  return False
-    #             # time.sleep(0.3)
-                
-    #             self._set_collision(3)  # Re-enable collision
-                
-    #             # # 7. Move to parallel position
-    #             # if not self._move(self.PARALLEL_POSITION, velo=100.0, acc=1500.0):
-    #             #     self._gripper(self.GRIPPER_OPEN)
-    #             #     if self._is_c31_error():
-    #             #         self._handle_c31_recovery()
-    #             #         continue
-    #                  return False
-    #             # time.sleep(0.3)
-                
-    #             # 8. Move to bin (high first, then low)
-    #             self.current_state = GraspState.PLACING
-    #             if not self._move(bin_high, velo=250.0, acc=3000.0):
-    #             #     self._gripper(self.GRIPPER_OPEN)
-    #             #     if self._is_c31_error():
-    #             #         self._handle_c31_recovery()
-    #             #         continue
-    #                  return False
-    #             # time.sleep(0.3)
-                
-    #             self._set_collision(0)  # Reduce collision sensitivity for placing
-    #             if not self._move(bin_low, velo=100.0, acc=800.0):
-    #             #     self._set_collision(3)
-    #             #     self._gripper(self.GRIPPER_OPEN)
-    #             #     if self._is_c31_error():
-    #             #         self._handle_c31_recovery()
-    #             #         continue
-    #                  return False
-    #             # time.sleep(0.3)
-                
-    #             # 9. Release object
-    #             self._gripper(self.GRIPPER_OPEN)
-    #             time.sleep(0.2)
-    #             self._set_collision(3)
-                
-    #             # 10. Retreat from bin
-    #             # self.current_state = GraspState.RETURNING
-    #             if not self._move(bin_high, velo=200.0, acc=2000.0):
-    #             #     if self._is_c31_error():
-    #             #         self._handle_c31_recovery()
-    #             #         continue
-    #                  return False
-    #             # time.sleep(0.2)
-                
-    #             self.get_logger().info(f"Successfully placed {obj_name} in {bin_name} bin")
-    #             return True
-                
-    #         except Exception as e:
-    #             self.get_logger().error(f"Grasp error for {obj_key}: {e}")
-    #             self._set_collision(3)
-    #             self._gripper(self.GRIPPER_OPEN)
-                
-    #             if self._is_c31_error():
-    #                 self._handle_c31_recovery()
-    #                 continue
-    #             return False
-        
-    #     self.get_logger().error(f"Failed after {self.C31_MAX_RETRIES} C31 retries for {obj_key}")
-    #     self.get_logger().warn("="*50)
-    #     self.get_logger().warn("MAX C31 RETRIES EXHAUSTED - RESETTING CYCLE")
-    #     self.get_logger().warn("="*50)
-        
-    #     # Return to inspection position and reset for new detection
-    #     self._reset_after_max_retries()
-    #     return False
     def _grasp_with_c31_retry(self, obj: dict, obj_key: str, config: dict,
                                base_yaw_deg: float, bin_high: List[float], 
                                bin_low: List[float], bin_name: str, obj_name: str) -> bool:
@@ -1108,8 +948,10 @@ class FoundationPoseGraspXarmApi(Node):
         return True
 
     def _move(self, pos: List[float], velo: float = 100.0, acc: float = 200.0, motion_type: int = 1) -> bool:
-        """Move robot to position. Returns True on success.
-        motion_type: 0=joint, 1=linear cartesian
+        """Move the TCP to ``pos`` = [x, y, z (mm), roll, pitch, yaw (rad)]. Returns True on success.
+
+        motion_type (xarm_msgs/srv/MoveCartesian): 0 = linear, 1 = linear with fallback to
+        joint-space planning when the line is not reachable, 2 = joint-space planning.
         """
         req = MoveCartesian.Request()
         req.pose = [float(p) for p in pos]

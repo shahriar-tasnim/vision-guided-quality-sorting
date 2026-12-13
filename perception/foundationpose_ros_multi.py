@@ -1,28 +1,28 @@
 #!/usr/bin/env python3
 """
-CALIBRATED POSE ESTIMATION WITH MULTI-VIEW CALIBRATION
-=======================================================
+FoundationPose + SAM perception node with calibration-based defect detection.
+================================================================================
 
-This version supports MULTI-VIEW CALIBRATION to capture objects from different
-angles/positions for more robust baseline statistics.
+What it does
+- Segments parts inside a fixed image ROI with SAM (ultralytics), matches each mask to a
+  reference mesh (demo_data/<name>/<name>.obj) and tracks its 6-DoF pose with FoundationPose.
+- Classifies every part GOOD / DEFECT by comparing depth + contour statistics against a
+  per-object baseline captured during calibration (six independent checks: void ratio,
+  solidity, depth IQR/std, centre-edge depth, convexity defects, inner holes).
+- Publishes /pose_estimation/detected_objects (vision_msgs/Detection3DArray) and
+  /anomaly_detection/result (std_msgs/String JSON) for foundationpose_bridge.
 
-MULTI-VIEW CALIBRATION:
-- After clicking an object, you'll be prompted to reposition it multiple times
-- Each view captures statistics from a different angle
-- Statistics are aggregated (median + range) across all views
-- This ensures no corners/features are missed
+Calibration
+- Click a known-GOOD reference part; it is captured from several views (optionally with the
+  robot moving the wrist camera through CALIBRATION_WAYPOINTS) and the median + range of each
+  statistic is stored in ~/fp_calibration.json (example: perception/config/fp_calibration.json).
 
-USAGE:
-    # Normal operation with multi-view calibration (default 3 views)
-    python3 foundationpose_ros_multi_multiview.py
-    
-    # Custom number of calibration views
-    python3 foundationpose_ros_multi_multiview.py --calibration_views 5
-    
-    # Single view (original behavior)
-    python3 foundationpose_ros_multi_multiview.py --calibration_views 1
-
-CALIBRATION FILE: ~/fp_calibration.json
+Usage (run from the FoundationPoseROS2 checkout, see docs/RUNNING.md)
+    python3 foundationpose_ros_multi.py                          # detect + sort
+    python3 foundationpose_ros_multi.py --calibration_views 5    # number of calibration views
+    python3 foundationpose_ros_multi.py --reset_calibration      # start calibration from scratch
+    python3 foundationpose_ros_multi.py --collect_metrics        # label each decision g/d -> thesis_metrics/
+    python3 foundationpose_ros_multi.py --save_images            # save annotated decision images
 """
 
 import sys
@@ -2330,6 +2330,7 @@ class CalibratedPoseEstimationNode(Node):
             self.last_detection_vis = None
         
         # ============ METRICS COLLECTION WITH GROUND TRUTH ============
+        ground_truth = None  # stays None unless --collect_metrics is set (avoids UnboundLocalError)
         if args.collect_metrics:
             self.get_logger().info("")
             self.get_logger().info(">>> GROUND TRUTH LABELING <<<")

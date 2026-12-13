@@ -1,26 +1,28 @@
 #!/usr/bin/env python3
 """
-TRANSFORM NODE - IMPROVED RELIABILITY VERSION (TIMING FIX)
+Transform node: averages FoundationPose detections and expresses them in the robot base frame.
 
-Key Improvements:
-1. Proper quaternion averaging (not simple sum/divide)
-2. Score averaging across samples (not just last sample)
-3. Better validation before publishing
-4. Cleaner state management
-5. More robust grasp feasibility checks
-6. Cycle counter display
-7. Threshold received from perception node (not duplicated)
-8. OBSERVATION DELAY: 0.3s delay (REDUCED from 2.5s to avoid race condition)
-9. FRESH DECISION CHECK: Only uses anomaly decisions received AFTER observation started
-10. SAMPLE TIMEOUT: If not enough samples after 3s, publish with MIN_SAMPLES
+Pipeline position
+    FoundationPose (perception/) -> **this node** -> fp_grasp_xarm_api
 
-TIMING FIX:
-- Reduced observation_delay_sec from 2.5s to 0.3s
-- The original 2.5s delay caused a race condition where FoundationPose would
-  finish its 25-frame decision cycle (~0.8s) and stop publishing BEFORE the
-  transform node finished waiting and started collecting samples.
-- Added sample_collection_timeout_sec (3.0s) as failsafe to publish with
-  available samples if not enough are collected.
+Subscribes
+    /pose_estimation/detected_objects  vision_msgs/Detection3DArray  poses in camera_color_optical_frame
+    /anomaly_detection/result          std_msgs/String               GOOD/DEFECT decision + quality score
+    /robot/ready_for_detection         std_msgs/Bool
+    /xarm/robot_states                 xarm_msgs/RobotMsg
+Publishes
+    /transformed_detected_objects      std_msgs/String  JSON {"Object_1": {Name, X, Y, Z [m],
+                                       Roll, Pitch, Yaw [deg], Grasp, IsAnomaly, AnomalyScore}, ...}
+
+Behaviour
+    * Collects N_SAMPLES detections per object (publishes with MIN_SAMPLES after a 3 s timeout).
+    * Median position and quality score; quaternions averaged with the Markley eigenvector
+      method (not a naive mean).
+    * Transforms to link_base through TF (hand-eye calibration from easy_handeye2).
+    * Uses only anomaly decisions received after the observation window opened, with a short
+      (observation_delay_sec) settle delay, to avoid a race with the perception node's
+      25-frame decision.
+    * Checks grasp feasibility from roll/pitch and remaps yaw for parts lying on their side.
 """
 
 import rclpy
