@@ -1,16 +1,29 @@
-# ROS build folders
+# colcon
 build/
 install/
 log/
 
-# Ignore python cache and compiled files
+# Python
 __pycache__/
-*.pyc
-*.pyo
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+.venv/
 
-# Ignore backup files
+# Editors / OS
 *~
 *.swp
+.vscode/
+.idea/
+.DS_Store
 
-# Ignore large model files
+# Large model weights and runtime output
 *.pt
+*.pth
+*.onnx
+*.plan
+detection_images/
+# raw metric sessions (curated copies live in results/metrics/)
+thesis_metrics/
+digital_twin/out/
+MUJOCO_LOG.TXT
