@@ -15,7 +15,8 @@ calibrated depth and shape baseline. It then picks the part and drops it in a **
 same grasp logic, so changes can be tested in simulation first.
 
 <p align="center">
-  <img src="docs/images/twin_demo.gif" width="85%" alt="Digital twin running a full sorting cycle"/>
+  <img src="docs/images/twin_demo.gif" width="85%" alt="Digital twin sorting GOOD and DEFECT parts with estimated poses"/>
+  <br/><sub>Digital twin: six parts, poses estimated from simulated depth (boxes = where perception thinks each part is), real-size bins.</sub>
 </p>
 
 <p align="center">
@@ -43,11 +44,18 @@ No good part was rejected (0 false positives). Three defective rectangles were m
 **Full system (thesis evaluation)**[^thesis]: **96.7 %** grasp-and-sort success. Average cycle time
 dropped from **63 s to 41.2 s** after the motion sequence, waits and detection flow were reworked.
 
-**Digital twin.** The twin uses the same poses and grasp table as the robot, and CI checks that they
-stay in sync. Every pose is estimated from simulated depth (1.2 mm mean error), and over 40 random
-layouts the twin picks the cube and cylinder every time they are detected. It also shows that the
-rectangle's 25 mm grasp height is too high (0/40 picks, against 40/40 at 20 mm); see the
-[what-if analysis](digital_twin/README.md#what-if-analysis-rectangle-grasp-height).
+**Digital twin.** The twin uses the same poses and grasp table as the robot (CI checks that they
+stay in sync), estimates every pose from simulated depth (1.3 mm mean error), and drops parts into
+bins the size of the real ones. Over 40 random six-part layouts:
+
+| Twin setting | Parts sorted into the right bin |
+|---|---|
+| Robot as configured today | 66.7 % (rectangle never picked) |
+| Recommended changes (`--tuned`) | **98.8 %** |
+
+The two recommended changes are a lower rectangle grasp and more clearance over the DEFECT bin. The
+reasons are in the [what-if analysis](digital_twin/README.md#what-if-analysis-grasp-height-and-bin-clearance).
+These are simulation results and need checking on the real cell.
 
 [^thesis]: Reported from the thesis experiments. The raw logs for these two numbers are not part of this repository.
 
@@ -137,8 +145,11 @@ line. The twin also covers:
   Each part's mesh is fitted to a noisy D435-style depth image (ICP over several pose guesses), with
   FoundationPose-style 3-D boxes drawn on the camera view. The typical error is 1–2 mm.
 * **Video and viewer**: `run_twin.py --record demo.mp4` or `--viewer`.
-* **Monte-Carlo and what-if runs**: `--trials 40 --scenario random --set rectangle.z_grasp=20`.
+* **Monte-Carlo and what-if runs**: `--trials 40 --scenario random --n-parts 6 --tuned`.
 * **Live mirror** of the real robot over ROS 2: `ros2_mirror.py`.
+* **The real cell**: GOOD and DEFECT versions of the cube, rectangle and cylinder, and the real
+  200 × 170 × 200 mm dovetail bins. `--tuned` tries the twin's recommended changes without touching
+  the robot's settings.
 * **New parts**: any mesh added to `perception/demo_data/` for FoundationPose can also be simulated,
   so grasp settings can be tuned before the robot touches the part
   ([how to add an object](docs/RUNNING.md#6-adding-a-new-object)).

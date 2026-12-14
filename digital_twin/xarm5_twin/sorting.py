@@ -19,7 +19,7 @@ import numpy as np
 from . import cell_config as C
 from .perception import SimWristCamera, detect_objects
 from .robot import RET_OK, VirtualXArm
-from .scene import PartSpec
+from .scene import PartSpec, bin_of_point
 
 
 def validate_position(x_mm: float, y_mm: float, z_mm: float) -> tuple[bool, str]:
@@ -147,6 +147,7 @@ class SortingCell:
         self._gripper(config["gripper_pos"])
         self.robot.wait(0.15)
         self.status = f"Lift {name}"
+        self.ghosts.pop(obj.get("_body"), None)  # perception's box goes once the part is in the gripper
         if not self._move(approach, velo=200.0, acc=2500.0):
             self._gripper(C.GRIPPER_OPEN)
             return False
@@ -160,6 +161,7 @@ class SortingCell:
             self._gripper(C.GRIPPER_OPEN)
             return False
         self._gripper(C.GRIPPER_OPEN)
+        self.status = f"Released {name} in {bin_name} bin"
         self.robot.wait(0.2)
         self.robot.set_collision_sensitivity(3)
         if not self._move(bin_high, velo=200.0, acc=2000.0):
@@ -168,12 +170,11 @@ class SortingCell:
 
     # ------------------------------------------------------------------ evaluation
     def _bin_of(self, body: str) -> str:
-        """Where a part ended up. Parts may stack inside a bin, so allow up to 22 cm."""
+        """Where a part ended up: inside a bin, on the table, or still held / stuck on a rim."""
         p = self.data.xpos[self.model.body(body).id]
-        for name, pose in (("GOOD", C.BIN_GOOD_LOW), ("DEFECT", C.BIN_DEFECT_LOW)):
-            bx, by = pose[0] / 1000, pose[1] / 1000
-            if abs(p[0] - bx) < 0.095 and abs(p[1] - by) < 0.085 and p[2] < 0.22:
-                return name
+        found = bin_of_point(p)
+        if found:
+            return found
         return "TABLE" if p[2] < 0.15 else "IN_GRIPPER"
 
     # ------------------------------------------------------------------ full cycle

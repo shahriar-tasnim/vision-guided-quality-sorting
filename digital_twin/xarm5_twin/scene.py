@@ -252,9 +252,41 @@ def _add_mesh_part(spec: mujoco.MjSpec, part: PartSpec, colour) -> None:
         _add_defect_markers(body, V[:, 2].max() + 0.0002, top_xy=tuple(centre_xy))
 
 
+def _add_bins(spec: mujoco.MjSpec) -> None:
+    sx, sy, h = C.BIN_OUTER_SIZE
+    t = C.BIN_WALL
+    for name, cfg in C.BINS.items():
+        body = spec.worldbody.add_body(name=f"bin_{name.lower()}", pos=[*cfg["center"], 0.0])
+        wall = dict(type=mujoco.mjtGeom.mjGEOM_BOX, material=cfg["material"],
+                    friction=[0.8, 0.02, 0.001], condim=4)
+        body.add_geom(size=[sx / 2, sy / 2, t / 2], pos=[0, 0, t / 2], **wall)                       # floor
+        for s_ in (-1, 1):
+            body.add_geom(size=[sx / 2, t / 2, h / 2], pos=[0, s_ * (sy - t) / 2, h / 2], **wall)       # +-y
+            body.add_geom(size=[t / 2, sy / 2 - t, h / 2], pos=[s_ * (sx - t) / 2, 0, h / 2], **wall)   # +-x
+    # dovetail slide-lock tabs on the shared wall (visual only)
+    joint_x = (C.BINS["GOOD"]["center"][0] + C.BINS["DEFECT"]["center"][0]) / 2
+    for z in (0.060, 0.105, 0.150):
+        spec.worldbody.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.004, 0.012, 0.014],
+                                pos=[joint_x, C.BINS["GOOD"]["center"][1] + sy / 2 + 0.002, z],
+                                rgba=[0.15, 0.45, 0.25, 1], contype=0, conaffinity=0, group=1)
+
+
+def bin_of_point(p) -> Optional[str]:
+    """Which bin (if any) contains point p (m)."""
+    sx, sy, h = C.BIN_OUTER_SIZE
+    t = C.BIN_WALL
+    for name, cfg in C.BINS.items():
+        cx, cy = cfg["center"]
+        # a part resting on a pile that rises above the rim is still in that bin
+        if abs(p[0] - cx) < sx / 2 - t and abs(p[1] - cy) < sy / 2 - t and p[2] < h + 0.15:
+            return name
+    return None
+
+
 def build_cell(parts: list[PartSpec], show_roi: bool = True,
                mesh_dir: Optional[Path] = None) -> mujoco.MjModel:
     spec = mujoco.MjSpec.from_file(str(SCENE_XML))
+    _add_bins(spec)
     if show_roi:
         base_model = spec.compile()
         corners = roi_on_table(base_model)

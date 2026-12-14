@@ -93,3 +93,23 @@ PARTS = {
     "rectangle": {"shape": "box", "size": (0.115, 0.060, 0.030), "rgba": (0.62, 0.10, 0.08, 1.0), "mass": 0.07},
     "cylinder": {"shape": "cylinder", "size": (0.060, 0.0886), "rgba": (0.16, 0.32, 0.70, 1.0), "mass": 0.09},
 }
+
+# ----------------------------------------------------------------------------
+# Bins: the real 3-D printed dovetail slide-lock pair (each 200 x 170 x 200 mm, 3.5 mm walls),
+# joined along their 200 mm side. Placement is not measured: the pair is centred so that both
+# BIN_*_LOW drop points fall inside (GOOD drop 30 mm left of its bin centre, DEFECT 30 mm right).
+# ----------------------------------------------------------------------------
+BIN_OUTER_SIZE = (0.200, 0.170, 0.200)   # x (joined side), y, height  [m]
+BIN_WALL = 0.0035
+BINS = {
+    "GOOD": {"center": (0.130, -0.3275), "material": "bin_good"},
+    "DEFECT": {"center": (0.330, -0.3275), "material": "bin_defect"},
+}
+
+# ----------------------------------------------------------------------------
+# Changes the twin recommends testing on the real cell (applied with run_twin.py --tuned):
+# - rectangle z_grasp 25 -> 20 mm: at 25 mm only ~4 mm of finger pad touches the 30 mm part
+# - BIN_DEFECT_HIGH z 310 -> 400 mm: with the 200 mm tall bins, the straight move from a part
+#   to the DEFECT bin passes the near rim with ~0 mm clearance once the rectangle turns lengthwise
+# ----------------------------------------------------------------------------
+TUNED_OVERRIDES = ["rectangle.z_grasp=20", "BIN_DEFECT_HIGH.z=400"]

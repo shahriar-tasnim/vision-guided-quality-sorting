@@ -1,8 +1,8 @@
 <!--
-  Quality-sorting work cell: xArm5 on a table, inspection area, GOOD / DEFECT bins.
+  Quality-sorting work cell: xArm5 on a table and the inspection area.
 
-  All positions are in the robot base frame (link_base), metres. Bin centres sit under the
-  BIN_*_LOW drop poses used by src/foundationpose_bridge/foundationpose_bridge/fp_grasp_xarm_api.py.
+  All positions are in the robot base frame (link_base), metres. The GOOD / DEFECT bins are
+  built at runtime from cell_config.BINS (dimensions of the real dovetail slide-lock bins).
   Parts (cube / rectangle / cylinder) are added at runtime by xarm5_twin.scene.
 -->
 <mujoco model="xarm5_sorting_cell">
@@ -51,25 +51,7 @@
       <geom type="box" size="0.025 0.025 0.355" pos="0.82 0.32 -0.395" material="table_leg" contype="0" conaffinity="0"/>
     </body>
 
-    <!-- GOOD bin (under BIN_GOOD_LOW = [100, -300, 200] mm) -->
-    <body name="bin_good" pos="0.100 -0.300 0">
-      <geom class="bin_wall" material="bin_good" size="0.095 0.085 0.004" pos="0 0 0.004"/>
-      <geom class="bin_wall" material="bin_good" size="0.095 0.004 0.04" pos="0 0.085 0.044"/>
-      <geom class="bin_wall" material="bin_good" size="0.095 0.004 0.04" pos="0 -0.085 0.044"/>
-      <geom class="bin_wall" material="bin_good" size="0.004 0.085 0.04" pos="0.095 0 0.044"/>
-      <geom class="bin_wall" material="bin_good" size="0.004 0.085 0.04" pos="-0.095 0 0.044"/>
-      <site name="bin_good_center" pos="0 0 0.008" size="0.005" group="4"/>
-    </body>
-
-    <!-- DEFECT bin (under BIN_DEFECT_LOW = [360, -355, 185] mm) -->
-    <body name="bin_defect" pos="0.360 -0.355 0">
-      <geom class="bin_wall" material="bin_defect" size="0.095 0.085 0.004" pos="0 0 0.004"/>
-      <geom class="bin_wall" material="bin_defect" size="0.095 0.004 0.04" pos="0 0.085 0.044"/>
-      <geom class="bin_wall" material="bin_defect" size="0.095 0.004 0.04" pos="0 -0.085 0.044"/>
-      <geom class="bin_wall" material="bin_defect" size="0.004 0.085 0.04" pos="0.095 0 0.044"/>
-      <geom class="bin_wall" material="bin_defect" size="0.004 0.085 0.04" pos="-0.095 0 0.044"/>
-      <site name="bin_defect_center" pos="0 0 0.008" size="0.005" group="4"/>
-    </body>
+    <!-- GOOD / DEFECT bins are added by xarm5_twin.scene from cell_config.BINS -->
 
     <camera name="overview" pos="1.18 0.62 0.76" xyaxes="-0.5506 0.8348 0.0000 -0.3717 -0.2452 0.8954" fovy="40"/>
     <camera name="front" pos="1.15 -0.12 0.42" xyaxes="0 1 0 -0.3162 0 0.9487" fovy="45"/>

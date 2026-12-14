@@ -64,8 +64,20 @@ def test_wrist_camera_sees_all_parts_in_roi(model):
     cam.close()
 
 
+def _tuned():
+    """The changes the twin recommends (cell_config.TUNED_OVERRIDES); returns an undo function."""
+    old_z, old_high = C.GRASP_CONFIGS["rectangle"]["z_grasp"], list(C.BIN_DEFECT_HIGH)
+    C.GRASP_CONFIGS["rectangle"]["z_grasp"] = 20.0
+    C.BIN_DEFECT_HIGH = [*C.BIN_DEFECT_HIGH[:2], 400.0, *C.BIN_DEFECT_HIGH[3:]]
+
+    def undo():
+        C.GRASP_CONFIGS["rectangle"]["z_grasp"] = old_z
+        C.BIN_DEFECT_HIGH = old_high
+    return undo
+
+
 def test_full_cycle_sorts_parts():
-    C.GRASP_CONFIGS["rectangle"]["z_grasp"] = 20.0  # see digital_twin/README.md ("what-if")
+    undo = _tuned()
     try:
         parts = default_parts()
         model = build_cell(parts)
@@ -78,7 +90,7 @@ def test_full_cycle_sorts_parts():
         assert len(report.outcomes) == 3
         assert all(o.sorted_correctly for o in report.outcomes), report.log
     finally:
-        C.GRASP_CONFIGS["rectangle"]["z_grasp"] = 25.0
+        undo()
 
 
 def test_mirror_fk_matches_ik():
@@ -178,7 +190,7 @@ def test_rotation_error_respects_symmetry():
 def test_full_cycle_with_pose_estimation():
     from xarm5_twin.pose_estimation import DepthNoise, ModelPoseEstimator
 
-    C.GRASP_CONFIGS["rectangle"]["z_grasp"] = 20.0
+    undo = _tuned()
     try:
         parts = default_parts()
         model = build_cell(parts)
@@ -193,7 +205,7 @@ def test_full_cycle_with_pose_estimation():
         assert all(o.sorted_correctly for o in report.outcomes), report.log
         assert all(o.pos_err_mm is not None and o.pos_err_mm < 5.0 for o in report.outcomes)
     finally:
-        C.GRASP_CONFIGS["rectangle"]["z_grasp"] = 25.0
+        undo()
 
 
 def test_full_scenario_sorts_good_and_defect_of_every_part():
@@ -204,7 +216,7 @@ def test_full_scenario_sorts_good_and_defect_of_every_part():
     parts = full_parts()
     assert {(p.kind, p.label) for p in parts} == {(k, lab) for k in ("cube", "rectangle", "cylinder")
                                                   for lab in ("GOOD", "DEFECT")}
-    C.GRASP_CONFIGS["rectangle"]["z_grasp"] = 20.0
+    undo = _tuned()
     try:
         model = build_cell(parts)
         data = mujoco.MjData(model)
@@ -218,4 +230,19 @@ def test_full_scenario_sorts_good_and_defect_of_every_part():
         assert len(report.outcomes) == 6
         assert all(o.sorted_correctly for o in report.outcomes), report.log
     finally:
-        C.GRASP_CONFIGS["rectangle"]["z_grasp"] = 25.0
+        undo()
+
+
+def test_tuned_overrides_parse():
+    import importlib.util
+    import pathlib
+    spec = importlib.util.spec_from_file_location("run_twin", pathlib.Path(__file__).parents[1] / "run_twin.py")
+    rt = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rt)
+    old_z, old_high = C.GRASP_CONFIGS["rectangle"]["z_grasp"], list(C.BIN_DEFECT_HIGH)
+    try:
+        rt.apply_overrides(C.TUNED_OVERRIDES, ["cube", "rectangle", "cylinder"])
+        assert C.GRASP_CONFIGS["rectangle"]["z_grasp"] == 20.0 and C.BIN_DEFECT_HIGH[2] == 400.0
+    finally:
+        C.GRASP_CONFIGS["rectangle"]["z_grasp"] = old_z
+        C.BIN_DEFECT_HIGH = old_high

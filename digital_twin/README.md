@@ -16,6 +16,7 @@ hardware.
 | Perception | FoundationPose + SAM + defect checks | 6-DoF pose **estimated** from the simulated depth image: mesh fit with ICP over several pose hypotheses, plus D435-style depth noise. GOOD/DEFECT labels come from the simulator. It publishes the same JSON as `/transformed_detected_objects` |
 | Motion | `/xarm/set_position`, `/xarm/set_gripper_position` | `VirtualXArm.set_position()` / `set_gripper_position()`: same units and return codes. Linear Cartesian moves use IK every 10 ms |
 | Sequence | `fp_grasp_xarm_api.py` | `xarm5_twin/sorting.py`, a line-by-line port |
+| Bins | 3-D printed dovetail slide-lock pair, 200 × 170 × 200 mm, 3.5 mm walls | Same size and wall thickness, joined on the 200 mm side (placement assumed, see notes) |
 
 `tests/test_config_sync.py` parses the real ROS 2 nodes and fails CI if any pose, grasp parameter,
 workspace limit, ROI or the grasp-feasibility rule differs between the robot code and the twin.
@@ -34,11 +35,12 @@ cd digital_twin
 python run_twin.py                                   # one cycle with all 6 parts, prints a report
 python run_twin.py --scenario default                # the 3-part thesis demo instead
 python run_twin.py --viewer                          # 3-D window; keeps sorting new layouts until closed
+python run_twin.py --viewer --tuned                  # same, with the two recommended changes (below)
 python run_twin.py --viewer --speed 2 --cycles 3     # twice real time, 3 cycles (macOS: use mjpython)
 python run_twin.py --record twin.mp4                 # video with wrist-camera picture-in-picture
 python run_twin.py --save-wrist wrist.png --json detections.json
 python run_twin.py --trials 40 --scenario random                     # Monte-Carlo
-python -m pytest                                     # 29 tests, about 20 s
+python -m pytest                                     # 30 tests, about 20 s
 ```
 
 Headless machines render through EGL automatically. No ROS installation is needed.
@@ -63,6 +65,10 @@ therefore behaves as it would on the robot. The full checklist for adding a part
 and the twin is in [docs/RUNNING.md](../docs/RUNNING.md#6-adding-a-new-object).
 
 ## Parts and scenarios
+
+The bins match your real dovetail slide-lock pair: 200 × 170 × 200 mm, 3.5 mm walls, joined along
+the 200 mm side, GOOD (green) and DEFECT (red). A part counts as sorted when it ends up inside the
+right bin's outline, including on top of a pile that has grown above the rim.
 
 The default scenario (`--scenario full`) puts **every part in both conditions** on the table:
 GOOD and DEFECT cube, rectangle and cylinder, on a six-slot grid inside the inspection ROI.
@@ -101,31 +107,36 @@ This is not FoundationPose. It is a CPU stand-in that shows what estimated-pose 
 the simulator. To test your actual FoundationPose node, the twin needs the ROS bridge that publishes
 its camera images (see the main README).
 
-## What-if analysis: rectangle grasp height
+## What-if analysis: grasp height and bin clearance
 
-A twin lets you ask questions that would be slow or risky to answer on hardware. For example, how
-does `GRASP_CONFIGS["rectangle"]["z_grasp"]` affect pick success? This was run over 40 random layouts.
-Every pose was estimated from noisy simulated depth, with a mean error of 1.2 mm and 95 % of errors
-under 3.2 mm. The command was `--trials 40 --scenario random --seed 1`.
+A twin lets you ask questions that would be slow or risky to answer on hardware. Each row below is
+40 random layouts of six parts (240 picks). Poses were estimated from noisy simulated depth (mean
+error 1.3 mm, 95 % under 3.6 mm), and the parts were dropped into the real-size bins. The command
+was `--trials 40 --scenario random --n-parts 6 --seed 11`, plus the setting shown.
 
-| `rectangle.z_grasp` | Rectangle picked | All parts picked |
-|---|---|---|
-| **25 mm (current robot value)** | 0 / 40 (0 %) | 66.4 % |
-| 20 mm | 40 / 40 (100 %) | 100 % |
-| 15 mm | 40 / 40 (100 %) | 100 % |
+| Setting | Cube | Cylinder | Rectangle | All parts in the right bin |
+|---|---|---|---|---|
+| **Robot as configured today** | 80/80 | 80/80 | 0/80 | 66.7 % |
+| `--set rectangle.z_grasp=20` | 80/80 | 80/80 | 73/80 | 97.1 % |
+| `--tuned` (z_grasp 20 + `BIN_DEFECT_HIGH.z=400`) | 79/80 | 79/80 | 79/80 | **98.8 %** |
 
-Cube and cylinder were picked every time they were detected at their current settings: 40/40 and
-39/39 (one cylinder in one layout was not detected).
+The twin points to two things worth checking on the real cell:
 
-**Why:** the rectangle is 30 mm tall when lying flat. When the gripper closes to 450 units, the
-finger pads start about 1 mm above the TCP. At a TCP height of 25 mm, only about 4–5 mm of pad
-touches the part, and it slips. This result depends on two modelling assumptions that should be
-checked on the real cell. The first is that the table surface sits at the robot base plane (z = 0).
-The second is that the TCP offset is the stock 172 mm. If the real robot picks the rectangle reliably
-at 25 mm, the twin's table height or part size should be calibrated instead. Either way, the twin
-points to the parameter worth checking.
+1. **Rectangle grasp height.** The rectangle is 30 mm tall lying flat. With the gripper at 450
+   units, the finger pads start about 1 mm above the TCP. A 25 mm grasp therefore leaves only
+   about 4–5 mm of pad on the part, and it slips. At 20 mm the contact is about 9 mm.
+2. **Clearance over the DEFECT bin.** The bins are 200 mm tall. The straight move from a part to
+   `BIN_DEFECT_HIGH` (z = 310 mm) passes the near rim with almost no clearance once the rectangle
+   has turned lengthwise, so the rectangle catches the rim and is knocked out. Raising that pose to
+   400 mm, the same height as `BIN_GOOD_HIGH`, clears it.
 
-The demo GIF above was recorded with `--set rectangle.z_grasp=20`.
+Both results depend on assumptions that should be checked: the table is at the robot base plane,
+the TCP offset is the stock 172 mm, and the bins sit where the notes below say. If the real robot
+already handles these cases, calibrate those values in the twin instead. The remaining 1.2 % with
+`--tuned` are parts that bounced off a pile that had grown above the rim at the drop point.
+`--tuned` applies `cell_config.TUNED_OVERRIDES`; the robot's own settings are never changed.
+
+The demo GIF above was recorded with `--scenario full --tuned --record demo.mp4`.
 
 ## Live mirror of the real robot (ROS 2)
 
@@ -172,6 +183,10 @@ digital_twin/
 ```
 
 ## Modelling notes and limits
+
+* **Bin placement is assumed, not measured.** The joined pair is centred at x = 130 / 330 mm and
+  y = −327.5 mm, so both `BIN_*_LOW` drop points fall inside (`cell_config.BINS`). Put your measured
+  positions there for exact clearance results.
 
 * Arm link meshes are visual only. Collisions come from the finger pads, the base, the table,
   the bins and the parts. Arm-to-environment contact (the real robot's C31 collision stop) is

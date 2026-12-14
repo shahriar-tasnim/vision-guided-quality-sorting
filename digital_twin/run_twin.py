@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import random
 import statistics
@@ -48,27 +49,49 @@ from xarm5_twin.sorting import SortingCell  # noqa: E402
 
 
 # ----------------------------------------------------------------------------- helpers
+POSE_FIELDS = ("x", "y", "z", "roll", "pitch", "yaw")
+POSE_NAMES = ("INSPECTION_POSITION", "PARALLEL_POSITION", "BIN_GOOD_HIGH", "BIN_GOOD_LOW",
+              "BIN_DEFECT_HIGH", "BIN_DEFECT_LOW")
+
+
 def apply_overrides(items: list[str], known_kinds: list[str]) -> None:
-    """--set rectangle.z_grasp=20 ; for a new object, --set hexnut.gripper_pos=380 creates its entry."""
+    """--set rectangle.z_grasp=20 | --set BIN_DEFECT_HIGH.z=400 (mm / deg).
+
+    For a new object, --set hexnut.gripper_pos=380 creates its grasp entry.
+    """
     for item in items:
         key, _, value = item.partition("=")
-        kind, _, field = key.partition(".")
-        if field not in C.DEFAULT_GRASP_CONFIG or kind not in known_kinds:
+        name, _, field = key.partition(".")
+        if name in POSE_NAMES and field in POSE_FIELDS:
+            i = POSE_FIELDS.index(field)
+            pose = list(getattr(C, name))
+            pose[i] = float(value) if i < 3 else math.radians(float(value))
+            setattr(C, name, pose)
+            print(f"override: {name}.{field} = {float(value)}")
+            continue
+        if field not in C.DEFAULT_GRASP_CONFIG or name not in known_kinds:
             raise SystemExit(f"--set: unknown key '{key}'. Use <object>.<field> with object in {known_kinds} "
-                             f"and field in {list(C.DEFAULT_GRASP_CONFIG)}")
-        if kind not in C.GRASP_CONFIGS:
-            C.GRASP_CONFIGS[kind] = dict(C.DEFAULT_GRASP_CONFIG)
-            print(f"new grasp entry for '{kind}' (starting from DEFAULT_GRASP_CONFIG)")
-        C.GRASP_CONFIGS[kind][field] = float(value)
-        print(f"override: GRASP_CONFIGS['{kind}']['{field}'] = {float(value)}")
+                             f"and field in {list(C.DEFAULT_GRASP_CONFIG)}, or <POSE>.<x|y|z|roll|pitch|yaw> "
+                             f"with POSE in {list(POSE_NAMES)}")
+        if name not in C.GRASP_CONFIGS:
+            C.GRASP_CONFIGS[name] = dict(C.DEFAULT_GRASP_CONFIG)
+            print(f"new grasp entry for '{name}' (starting from DEFAULT_GRASP_CONFIG)")
+        C.GRASP_CONFIGS[name][field] = float(value)
+        print(f"override: GRASP_CONFIGS['{name}']['{field}'] = {float(value)}")
 
 
 class VideoWriter:
-    """Renders the overview camera + wrist camera PiP + HUD for every recorded frame."""
+    """Renders the overview camera + perception picture-in-picture + HUD for every recorded frame.
 
-    def __init__(self, model, path: Path, width: int, height: int, fps: float, camera: str):
+    Frames are streamed to ffmpeg (mp4) so long recordings do not fill memory. The PiP shows the
+    live wrist camera until the first detection, then the annotated detection view (masks,
+    estimated 3-D boxes and errors). Translucent boxes in the main view mark where perception
+    thinks each part is (cyan = GOOD, red = DEFECT).
+    """
+
+    def __init__(self, model, path: Path, width: int, height: int, fps: float, camera: str,
+                 playback_speed: float = 1.0):
         self.path, self.fps = path, fps
-        self.frames: list[np.ndarray] = []
         self.main = mujoco.Renderer(model, height, width)
         self.pip_w, self.pip_h = width // 3, height // 3
         self.pip = mujoco.Renderer(model, self.pip_h, self.pip_w)
@@ -76,15 +99,42 @@ class VideoWriter:
         self.cell: SortingCell | None = None
         self.opt = mujoco.MjvOption()
         self.opt.geomgroup[:] = [1, 1, 1, 0, 0, 0]
+        self.count = 0
+        self.gif_frames: list[np.ndarray] = []
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.out_fps = fps * playback_speed
+        self.writer = None
+        if self.path.suffix.lower() != ".gif":
+            import imageio.v2 as iio2
+            self.writer = iio2.get_writer(self.path, fps=self.out_fps, codec="libx264", quality=7,
+                                          pixelformat="yuv420p", ffmpeg_params=["-preset", "veryfast"])
+
+    def _ghosts(self, scn) -> None:
+        for T, ext, defect in list(self.cell.ghosts.values()):
+            if scn.ngeom >= scn.maxgeom:
+                break
+            rgba = np.array([1.0, 0.25, 0.2, 0.35] if defect else [0.2, 0.9, 1.0, 0.35], dtype=np.float32)
+            mujoco.mjv_initGeom(scn.geoms[scn.ngeom], mujoco.mjtGeom.mjGEOM_BOX, np.asarray(ext) / 2 + 0.001,
+                                T[:3, 3], T[:3, :3].flatten(), rgba)
+            scn.ngeom += 1
 
     def __call__(self, model, data):
         self.main.update_scene(data, camera=self.camera, scene_option=self.opt)
+        if self.cell is not None:
+            self._ghosts(self.main.scene)
         frame = cv2.cvtColor(self.main.render(), cv2.COLOR_RGB2BGR)
-        self.pip.update_scene(data, camera="wrist_d435i", scene_option=self.opt)
-        pip = cv2.cvtColor(self.pip.render(), cv2.COLOR_RGB2BGR)
-        sx, sy = self.pip_w / C.IMAGE_WIDTH, self.pip_h / C.IMAGE_HEIGHT
-        cv2.rectangle(pip, (int(C.ROI["x_min"] * sx), int(C.ROI["y_min"] * sy)),
-                      (int(C.ROI["x_max"] * sx), int(C.ROI["y_max"] * sy)), (0, 255, 255), 1)
+        annotated = self.cell.last_annotated if self.cell is not None else None
+        if annotated is not None:
+            pip = cv2.cvtColor(cv2.resize(annotated, (self.pip_w, self.pip_h), interpolation=cv2.INTER_AREA),
+                               cv2.COLOR_RGB2BGR)
+            pip_label = "perception: masks + estimated poses"
+        else:
+            self.pip.update_scene(data, camera="wrist_d435i", scene_option=self.opt)
+            pip = cv2.cvtColor(self.pip.render(), cv2.COLOR_RGB2BGR)
+            sx, sy = self.pip_w / C.IMAGE_WIDTH, self.pip_h / C.IMAGE_HEIGHT
+            cv2.rectangle(pip, (int(C.ROI["x_min"] * sx), int(C.ROI["y_min"] * sy)),
+                          (int(C.ROI["x_max"] * sx), int(C.ROI["y_max"] * sy)), (0, 255, 255), 1)
+            pip_label = "wrist D435i (sim)"
         h, w = frame.shape[:2]
         m = 12
         y0 = h - self.pip_h - m
@@ -93,32 +143,36 @@ class VideoWriter:
         s = h / 720
         put = lambda txt, y, col=(255, 255, 255), sc=0.6: cv2.putText(  # noqa: E731
             frame, txt, (int(16 * s), int(y * s)), cv2.FONT_HERSHEY_SIMPLEX, sc * s, col, max(1, int(2 * s)), cv2.LINE_AA)
-        cv2.putText(frame, "wrist D435i (sim)", (w - self.pip_w - m + 6, y0 + self.pip_h - 8),
+        cv2.rectangle(frame, (w - self.pip_w - m, y0 + self.pip_h - int(26 * s)), (w - m - 1, y0 + self.pip_h - 1),
+                      (30, 30, 30), -1)
+        cv2.putText(frame, pip_label, (w - self.pip_w - m + 6, y0 + self.pip_h - int(8 * s)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.45 * s, (255, 255, 255), 1, cv2.LINE_AA)
         overlay = frame.copy()
-        cv2.rectangle(overlay, (0, 0), (int(560 * s), int(148 * s)), (30, 30, 30), -1)
+        cv2.rectangle(overlay, (0, 0), (int(600 * s), int(178 * s)), (30, 30, 30), -1)
         frame[:] = cv2.addWeighted(overlay, 0.55, frame, 0.45, 0)
         put("xArm5 quality-sorting cell  |  MuJoCo digital twin", 32, sc=0.62)
         if self.cell is not None:
             put(self.cell.status, 64, (120, 230, 255))
             put(f"GOOD bin: {self.cell.counts['GOOD']}   DEFECT bin: {self.cell.counts['DEFECT']}", 94, (140, 255, 140))
-        put(f"t = {data.time:5.1f} s (simulated)", 124, (200, 200, 200), sc=0.5)
-        self.frames.append(frame)
-
-    def save(self, playback_speed: float) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        out_fps = self.fps * playback_speed
-        if self.path.suffix.lower() == ".gif":
-            import imageio.v3 as iio
-            rgb = [cv2.cvtColor(f, cv2.COLOR_BGR2RGB) for f in self.frames]
-            iio.imwrite(self.path, rgb, duration=1000.0 / out_fps, loop=0)
+            last = self.cell.report.outcomes[-1] if self.cell.report.outcomes else None
+            if last is not None and last.pos_err_mm is not None:
+                put(f"last pose estimate error: {last.pos_err_mm:.1f} mm / {last.rot_err_deg:.1f} deg", 124,
+                    (220, 220, 220), sc=0.5)
+        put(f"t = {data.time:5.1f} s (simulated)", 154, (200, 200, 200), sc=0.5)
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        if self.writer is not None:
+            self.writer.append_data(rgb)
         else:
-            import imageio.v2 as iio2
-            with iio2.get_writer(self.path, fps=out_fps, codec="libx264", quality=7,
-                                 pixelformat="yuv420p", ffmpeg_params=["-preset", "veryfast"]) as wr:
-                for f in self.frames:
-                    wr.append_data(cv2.cvtColor(f, cv2.COLOR_BGR2RGB))
-        print(f"saved {len(self.frames)} frames -> {self.path}")
+            self.gif_frames.append(rgb)
+        self.count += 1
+
+    def save(self, playback_speed: float = 1.0) -> None:
+        if self.writer is not None:
+            self.writer.close()
+        else:
+            import imageio.v3 as iio
+            iio.imwrite(self.path, self.gif_frames, duration=1000.0 / self.out_fps, loop=0)
+        print(f"saved {self.count} frames -> {self.path}")
 
 
 class ViewerClosed(Exception):
@@ -227,7 +281,8 @@ def run_single(args) -> None:
                                          seed=args.seed)
     writer = viewer = None
     if args.record:
-        writer = VideoWriter(model, Path(args.record), args.width, args.height, args.fps, args.camera)
+        writer = VideoWriter(model, Path(args.record), args.width, args.height, args.fps, args.camera,
+                             playback_speed=args.playback_speed)
         writer.cell = cell
         robot.frame_hook = writer
     elif args.viewer:
@@ -347,6 +402,8 @@ def main() -> None:
     ap.add_argument("--flip-label-prob", type=float, default=0.0, help="probability of a wrong GOOD/DEFECT label")
     ap.add_argument("--set", action="append", default=[], metavar="PART.KEY=VALUE",
                     help="override a grasp parameter, e.g. rectangle.z_grasp=20")
+    ap.add_argument("--tuned", action="store_true",
+                    help="apply the changes the twin recommends (cell_config.TUNED_OVERRIDES)")
     ap.add_argument("--save-wrist", help="save the annotated wrist-camera detection image (.png)")
     ap.add_argument("--json", help="save detections (same schema as /transformed_detected_objects) + outcomes")
     args = ap.parse_args()
@@ -359,7 +416,7 @@ def main() -> None:
             cfg = "yes" if k in C.GRASP_CONFIGS else "no (uses DEFAULT_GRASP_CONFIG)"
             print(f"{k:12s} grasp config: {cfg:32s} {src}")
         return
-    apply_overrides(args.set, kinds)
+    apply_overrides((C.TUNED_OVERRIDES if args.tuned else []) + args.set, kinds)
     if args.trials > 0:
         run_trials(args)
     else:
