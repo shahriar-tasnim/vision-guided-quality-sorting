@@ -36,9 +36,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build foundationpose_bridge
+        # Built in its own workspace: its xArm/RealSense dependencies are run-time only, and building
+        # them (C++ SDK, librealsense) is out of scope for CI.
         shell: bash
         run: |
           source /opt/ros/humble/setup.bash
-          colcon build --packages-select foundationpose_bridge
+          mkdir -p /tmp/ws/src && cp -r src/foundationpose_bridge /tmp/ws/src/
+          cd /tmp/ws && colcon build
           source install/setup.bash
           ros2 pkg executables foundationpose_bridge
