@@ -13,7 +13,7 @@ hardware.
 | Arm | xArm5 | MJCF from `xarm_description` kinematics, meshes and inertia. Zero pose matches the xArm5 spec (flange at 207, 0, 112 mm) |
 | Gripper | xArm Gripper G1, 0–850 units | 4-bar linkage and finger pads adapted from MuJoCo Menagerie. 850 units = 88 mm opening |
 | Camera | D435i, eye-in-hand | Placed at the hand-eye calibration in `src/foundationpose_bridge/config/*.calib`, about 42° vertical FOV, RGB + depth + masks |
-| Perception | FoundationPose + SAM + defect checks | Ground truth from the simulator, with optional pose noise and label flips. It publishes the same JSON as `/transformed_detected_objects` |
+| Perception | FoundationPose + SAM + defect checks | 6-DoF pose **estimated** from the simulated depth image: mesh fit with ICP over several pose hypotheses, plus D435-style depth noise. GOOD/DEFECT labels come from the simulator. It publishes the same JSON as `/transformed_detected_objects` |
 | Motion | `/xarm/set_position`, `/xarm/set_gripper_position` | `VirtualXArm.set_position()` / `set_gripper_position()`: same units and return codes. Linear Cartesian moves use IK every 10 ms |
 | Sequence | `fp_grasp_xarm_api.py` | `xarm5_twin/sorting.py`, a line-by-line port |
 
@@ -36,8 +36,8 @@ python run_twin.py --viewer                          # 3-D window; keeps sorting
 python run_twin.py --viewer --speed 2 --cycles 3     # twice real time, 3 cycles (macOS: use mjpython)
 python run_twin.py --record twin.mp4                 # video with wrist-camera picture-in-picture
 python run_twin.py --save-wrist wrist.png --json detections.json
-python run_twin.py --trials 40 --scenario random --pose-noise-mm 3   # Monte-Carlo
-python -m pytest                                     # 25 tests, about 5 s
+python run_twin.py --trials 40 --scenario random                     # Monte-Carlo
+python -m pytest                                     # 28 tests, about 20 s
 ```
 
 Headless machines render through EGL automatically. No ROS installation is needed.
@@ -52,7 +52,7 @@ example, `hexnut` stands for your new part's mesh name:
 python run_twin.py --list-objects                     # what the twin knows + which have a grasp config
 python run_twin.py --parts hexnut@280,60:DEFECT cube@330,-40 \
     --set hexnut.z_grasp=15 --set hexnut.gripper_pos=320   # --set creates the entry for a new part
-python run_twin.py --kinds hexnut,cube,cylinder --trials 20 --pose-noise-mm 3 \
+python run_twin.py --kinds hexnut,cube,cylinder --trials 20 \
     --set hexnut.z_grasp=15 --set hexnut.gripper_pos=320
 ```
 
@@ -61,19 +61,51 @@ Mesh parts are reported at the centre of their oriented bounding box, the same w
 therefore behaves as it would on the robot. The full checklist for adding a part to both the robot
 and the twin is in [docs/RUNNING.md](../docs/RUNNING.md#6-adding-a-new-object).
 
+## Pose estimation
+
+By default the twin does not tell the robot where the parts are. It estimates each pose from
+the wrist camera, the same way your FoundationPose pipeline does (mesh + depth → pose
+hypotheses → refinement → best score), using classical methods that run on any CPU:
+
+1. The simulated D435i depth image gets realistic noise: error grows with distance², about 1.2 mm
+   at 0.5 m, with random dropouts and invalid pixels at depth edges.
+2. The part's mask (standing in for SAM) is eroded and turned into a 3-D point cloud in the robot
+   base frame.
+3. Twelve upright hypotheses (yaw every 30°) are refined with ICP against points sampled from the
+   part's mesh or shape, and the best fit wins.
+4. The robot grasps using that estimate. The true pose is only used afterwards to report the error,
+   taking symmetry into account (a cube turned 90° counts as the same pose).
+
+In the 3-D window, translucent boxes show where perception *thinks* each part is (cyan = GOOD,
+red = DEFECT). The bottom-right corner shows the camera view with FoundationPose-style 3-D boxes,
+axes and the error for each part. With full-resolution depth and noise, the typical error is about
+1–2 mm and 1°, and the worst case so far is about 5 mm.
+
+```bash
+python run_twin.py --viewer                    # pose estimation (default)
+python run_twin.py --perception truth          # skip estimation, use the simulator's exact poses
+python run_twin.py --no-depth-noise            # perfect depth
+```
+
+This is not FoundationPose. It is a CPU stand-in that shows what estimated-pose grasping does in
+the simulator. To test your actual FoundationPose node, the twin needs the ROS bridge that publishes
+its camera images (see the main README).
+
 ## What-if analysis: rectangle grasp height
 
 A twin lets you ask questions that would be slow or risky to answer on hardware. For example, how
-does `GRASP_CONFIGS["rectangle"]["z_grasp"]` affect pick success? This was run over 40 random layouts
-with ±3 mm XY detection noise (`--trials 40 --scenario random --pose-noise-mm 3 --seed 1`):
+does `GRASP_CONFIGS["rectangle"]["z_grasp"]` affect pick success? This was run over 40 random layouts.
+Every pose was estimated from noisy simulated depth, with a mean error of 1.2 mm and 95 % of errors
+under 3.2 mm. The command was `--trials 40 --scenario random --seed 1`.
 
 | `rectangle.z_grasp` | Rectangle picked | All parts picked |
 |---|---|---|
-| **25 mm (current robot value)** | 6 / 39 (15 %) | 72.3 % |
-| 20 mm | 32 / 39 (82 %) | 94.1 % |
-| 15 mm | 37 / 39 (95 %) | 98.3 % |
+| **25 mm (current robot value)** | 0 / 40 (0 %) | 66.4 % |
+| 20 mm | 40 / 40 (100 %) | 100 % |
+| 15 mm | 40 / 40 (100 %) | 100 % |
 
-Cube and cylinder were picked in 40/40 runs at their current settings.
+Cube and cylinder were picked every time they were detected at their current settings: 40/40 and
+39/39 (one cylinder in one layout was not detected).
 
 **Why:** the rectangle is 30 mm tall when lying flat. When the gripper closes to 450 units, the
 finger pads start about 1 mm above the TCP. At a TCP height of 25 mm, only about 4–5 mm of pad
@@ -121,6 +153,7 @@ digital_twin/
 │   ├── robot.py           # VirtualXArm: set_position / set_gripper_position
 │   ├── scene.py           # builds the cell, projects the image ROI onto the table, spawns parts
 │   ├── perception.py      # wrist RGB-D + masks, detections in /transformed_detected_objects format
+│   ├── pose_estimation.py # depth noise, point cloud, multi-hypothesis ICP, symmetry-aware errors
 │   ├── sorting.py         # port of the grasp node's sequence + outcome checks
 │   └── mirror.py          # ROS-free core of the live mirror
 ├── run_twin.py            # CLI: single run, video, viewer, Monte-Carlo, --set overrides
@@ -137,5 +170,8 @@ digital_twin/
   planned path closely. It does not reproduce the xArm controller's exact velocity profile, and
   cycle times are indicative only (about 18 s of motion per part at the real node's speeds).
 * Defects are drawn as markers on the parts (a hole and a chipped corner) for the camera view only.
-  The twin's perception uses ground-truth labels. Use `--flip-label-prob` to inject classifier
-  errors (a random GOOD/DEFECT flip applied to any part) and see how they affect the sorting result.
+  The twin estimates pose but takes GOOD/DEFECT labels from the simulator. Use `--flip-label-prob`
+  to inject classifier errors (a random GOOD/DEFECT flip applied to any part) and see how they affect
+  the sorting result.
+* Pose estimation assumes parts rest upright on the table (yaw hypotheses only, then full 6-DoF
+  refinement). Parts with rotational symmetry, such as a hex nut, report the raw rotation error.

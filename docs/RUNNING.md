@@ -138,7 +138,7 @@ defect checks are calibrated from one GOOD sample, so a new part takes about 5 s
    python digital_twin/run_twin.py --list-objects
    python digital_twin/run_twin.py --parts <name>@280,60 cube@330,-40 \
        --set <name>.z_grasp=15 --set <name>.gripper_pos=320 --save-wrist wrist.png
-   python digital_twin/run_twin.py --kinds <name>,cube,cylinder --trials 20 --pose-noise-mm 3 \
+   python digital_twin/run_twin.py --kinds <name>,cube,cylinder --trials 20 \
        --set <name>.z_grasp=15 --set <name>.gripper_pos=320
    ```
    Adjust `z_grasp` and `gripper_pos` until the part is picked reliably. A good starting point is a

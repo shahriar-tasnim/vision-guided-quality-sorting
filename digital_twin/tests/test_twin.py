@@ -56,7 +56,7 @@ def test_wrist_camera_sees_all_parts_in_roi(model):
     robot.reset_to(C.INSPECTION_POSITION)
     robot.wait(0.3)
     cam = SimWristCamera(model, 640, 360)
-    dets, rgb, depth, _ = detect_objects(model, data, cam, default_parts())
+    dets, rgb, depth, _ = detect_objects(model, data, cam, default_parts())  # ground-truth mode
     assert len(dets) == 3
     assert rgb.shape == (360, 640, 3) and np.isfinite(depth).all()
     for d in dets.values():
@@ -138,3 +138,59 @@ def test_new_object_from_mesh_folder(tmp_path):
         assert report.outcomes[0].final_bin == "DEFECT", report.log
     finally:
         del C.GRASP_CONFIGS["hexnut"]
+
+
+def test_pose_estimation_accuracy_with_depth_noise():
+    """Mesh/primitive fit to noisy simulated depth: a few mm and a few degrees, no ground truth used."""
+    from xarm5_twin.pose_estimation import DepthNoise, ModelPoseEstimator
+
+    parts = default_parts()
+    model = build_cell(parts)
+    data = mujoco.MjData(model)
+    robot = VirtualXArm(model, data)
+    robot.reset_to(C.INSPECTION_POSITION)
+    robot.wait(0.3)
+    cam = SimWristCamera(model, 1280, 720)
+    est = ModelPoseEstimator(cam, noise=DepthNoise(), seed=0)
+    dets, *_ = detect_objects(model, data, cam, parts, estimator=est)
+    assert len(dets) == 3
+    for d in dets.values():
+        e = d["_estimate"]
+        assert e is not None and e.fitness > 0.8
+        assert e.pos_err_mm < 5.0 and e.rot_err_deg < 5.0, (d["Name"], e.pos_err_mm, e.rot_err_deg)
+    cam.close()
+
+
+def test_rotation_error_respects_symmetry():
+    from xarm5_twin.pose_estimation import rotation_error_deg
+
+    def rz(deg):
+        a = math.radians(deg)
+        return np.array([[math.cos(a), -math.sin(a), 0], [math.sin(a), math.cos(a), 0], [0, 0, 1]])
+
+    assert rotation_error_deg(np.eye(3), rz(90), "cube") == pytest.approx(0, abs=1e-6)
+    assert rotation_error_deg(np.eye(3), rz(180), "box") == pytest.approx(0, abs=1e-6)
+    assert rotation_error_deg(np.eye(3), rz(90), "box") == pytest.approx(90, abs=1e-6)
+    assert rotation_error_deg(np.eye(3), rz(57), "cylinder") == pytest.approx(0, abs=1e-6)
+    assert rotation_error_deg(np.eye(3), rz(30), "none") == pytest.approx(30, abs=1e-6)
+
+
+def test_full_cycle_with_pose_estimation():
+    from xarm5_twin.pose_estimation import DepthNoise, ModelPoseEstimator
+
+    C.GRASP_CONFIGS["rectangle"]["z_grasp"] = 20.0
+    try:
+        parts = default_parts()
+        model = build_cell(parts)
+        data = mujoco.MjData(model)
+        robot = VirtualXArm(model, data)
+        robot.reset_to(C.INSPECTION_POSITION)
+        robot.set_gripper_position(C.GRIPPER_OPEN)
+        cam = SimWristCamera(model, 1280, 720)
+        cell = SortingCell(model, data, robot, cam, parts,
+                           estimator=ModelPoseEstimator(cam, noise=DepthNoise(), seed=1))
+        report = cell.run_cycle(random.Random(0))
+        assert all(o.sorted_correctly for o in report.outcomes), report.log
+        assert all(o.pos_err_mm is not None and o.pos_err_mm < 5.0 for o in report.outcomes)
+    finally:
+        C.GRASP_CONFIGS["rectangle"]["z_grasp"] = 25.0

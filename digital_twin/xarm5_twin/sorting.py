@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass, field
+from typing import Optional
 
 import mujoco
 import numpy as np
@@ -67,6 +68,8 @@ class PartOutcome:
     final_bin: str
     grasp_ok: bool
     motion_time_s: float
+    pos_err_mm: Optional[float] = None   # pose-estimation error at detection time
+    rot_err_deg: Optional[float] = None
 
     @property
     def sorted_correctly(self) -> bool:
@@ -85,8 +88,10 @@ class SortingCell:
     """Runs inspection -> detection -> pick -> place, exactly like the real robot."""
 
     def __init__(self, model: mujoco.MjModel, data: mujoco.MjData, robot: VirtualXArm,
-                 camera: SimWristCamera, parts: list[PartSpec]):
+                 camera: SimWristCamera, parts: list[PartSpec], estimator=None):
         self.model, self.data, self.robot, self.camera, self.parts = model, data, robot, camera, parts
+        self.estimator = estimator  # ModelPoseEstimator, or None to use the true poses
+        self.ghosts: dict[str, tuple] = {}  # body -> (T_center, extents, is_defect) still to be picked
         self.report = CycleReport()
         self.last_detections: dict = {}
         self.last_annotated = None
@@ -183,15 +188,25 @@ class SortingCell:
         self.robot.wait(0.5)  # let parts settle, camera "observation delay"
         detections, rgb, _depth, masks = detect_objects(
             self.model, self.data, self.camera, self.parts, rng=rng,
-            pose_noise_mm=pose_noise_mm, flip_label_prob=flip_label_prob)
+            pose_noise_mm=pose_noise_mm, flip_label_prob=flip_label_prob, estimator=self.estimator)
         self.last_detections = detections
-        self.last_annotated = self.camera.annotate(rgb, masks, detections)
+        mode = "pose estimation" if self.estimator is not None else "ground truth"
+        self.last_annotated = self.camera.annotate(rgb, masks, detections, data=self.data,
+                                                   title=f"DETECTION (digital twin, {mode})")
+        self.ghosts = {d["_body"]: (d["_T_center"], d["_extents"], d["IsAnomaly"]) for d in detections.values()}
         if self.on_detection:
             self.on_detection(self.last_annotated, detections)
-        self.log(f"Perception: {len(detections)} object(s) in ROI")
+        self.log(f"Perception ({mode}): {len(detections)} object(s) in ROI")
+        for d in detections.values():
+            est = d.get("_estimate")
+            if est is not None:
+                self.log(f"  {d['Name']}: pose error {est.pos_err_mm:.1f} mm, {est.rot_err_deg:.1f} deg "
+                         f"(fit {est.fitness:.0%}, {est.n_points} pts)")
+        errors = {d["_body"]: d.get("_estimate") for d in detections.values()}
 
         objs = parse_detections(detections, self.log)
         for obj in objs:
+            self.status = f"Approach {obj['Name']}"
             t_obj = self.data.time
             ok = self._grasp(obj)
             if not ok:
@@ -206,7 +221,10 @@ class SortingCell:
                 predicted="DEFECT" if obj["IsDefect"] else "GOOD",
                 target_bin="DEFECT" if obj["IsDefect"] else "GOOD",
                 final_bin=self._bin_of(part.body_name), grasp_ok=ok,
-                motion_time_s=self.data.time - t_obj)
+                motion_time_s=self.data.time - t_obj,
+                pos_err_mm=getattr(errors.get(part.body_name), "pos_err_mm", None),
+                rot_err_deg=getattr(errors.get(part.body_name), "rot_err_deg", None))
+            self.ghosts.pop(part.body_name, None)
             self.log(f"{part.kind}: target={outcome.target_bin} final={outcome.final_bin} "
                      f"({outcome.motion_time_s:.1f}s)")
             self.report.outcomes.append(outcome)

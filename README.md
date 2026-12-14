@@ -44,8 +44,9 @@ No good part was rejected (0 false positives). Three defective rectangles were m
 dropped from **63 s to 41.2 s** after the motion sequence, waits and detection flow were reworked.
 
 **Digital twin.** The twin uses the same poses and grasp table as the robot, and CI checks that they
-stay in sync. Over 40 random layouts it picks the cube and cylinder 100 % of the time. It also shows
-that the rectangle's 25 mm grasp height is marginal; see the
+stay in sync. Every pose is estimated from simulated depth (1.2 mm mean error), and over 40 random
+layouts the twin picks the cube and cylinder every time they are detected. It also shows that the
+rectangle's 25 mm grasp height is too high (0/40 picks, against 40/40 at 20 mm); see the
 [what-if analysis](digital_twin/README.md#what-if-analysis-rectangle-grasp-height).
 
 [^thesis]: Reported from the thesis experiments. The raw logs for these two numbers are not part of this repository.
@@ -132,8 +133,11 @@ their measured meshes, and both bins. Its `VirtualXArm` takes the same commands 
 `/xarm/set_position` and `/xarm/set_gripper_position`, and `sorting.py` ports the grasp node line by
 line. The twin also covers:
 
+* **Pose estimation from simulated depth**: the robot grasps where perception *thinks* each part is.
+  Each part's mesh is fitted to a noisy D435-style depth image (ICP over several pose guesses), with
+  FoundationPose-style 3-D boxes drawn on the camera view. The typical error is 1–2 mm.
 * **Video and viewer**: `run_twin.py --record demo.mp4` or `--viewer`.
-* **Monte-Carlo and what-if runs**: `--trials 40 --scenario random --pose-noise-mm 3 --set rectangle.z_grasp=20`.
+* **Monte-Carlo and what-if runs**: `--trials 40 --scenario random --set rectangle.z_grasp=20`.
 * **Live mirror** of the real robot over ROS 2: `ros2_mirror.py`.
 * **New parts**: any mesh added to `perception/demo_data/` for FoundationPose can also be simulated,
   so grasp settings can be tuned before the robot touches the part

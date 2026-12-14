@@ -126,7 +126,11 @@ class ViewerClosed(Exception):
 
 
 class ViewerSync:
-    """Interactive MuJoCo window that the simulation drives in (scaled) real time."""
+    """Interactive MuJoCo window that the simulation drives in (scaled) real time.
+
+    Overlays: the wrist-camera detection image (bottom-right), a status panel (top-left) and
+    translucent boxes where perception *thinks* each part is (cyan = GOOD, red = DEFECT).
+    """
 
     def __init__(self, model, data, speed: float = 1.0):
         import mujoco.viewer
@@ -137,24 +141,64 @@ class ViewerSync:
             cam.lookat[:] = [0.24, 0.0, 0.2]
             cam.distance, cam.azimuth, cam.elevation = 1.25, -146.6, -27.0
         self.t0_wall, self.t0_sim = time.time(), data.time
+        self.cell: SortingCell | None = None
+        self._img_key, self._img_t, self._txt_t = None, 0.0, 0.0
+
+    def _overlays(self) -> None:
+        v, cell = self.viewer, self.cell
+        with v.lock():
+            scn = v.user_scn
+            scn.ngeom = 0
+            for T, ext, defect in list(cell.ghosts.values()):
+                if scn.ngeom >= scn.maxgeom:
+                    break
+                rgba = np.array([1.0, 0.25, 0.2, 0.35] if defect else [0.2, 0.9, 1.0, 0.35], dtype=np.float32)
+                mujoco.mjv_initGeom(scn.geoms[scn.ngeom], mujoco.mjtGeom.mjGEOM_BOX, np.asarray(ext) / 2 + 0.001,
+                                    T[:3, 3], T[:3, :3].flatten(), rgba)
+                scn.ngeom += 1
+        now = time.time()
+        img = cell.last_annotated
+        vp = getattr(v, "viewport", None)
+        if img is not None and vp is not None and hasattr(v, "set_images") and \
+                (id(img) != self._img_key or now - self._img_t > 0.5):
+            w = max(240, min(560, vp.width // 3))
+            h = int(w * img.shape[0] / img.shape[1])
+            small = np.ascontiguousarray(cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA))
+            v.set_images((mujoco.MjrRect(max(0, vp.width - w - 10), 10, w, h), small))
+            self._img_key, self._img_t = id(img), now
+        if hasattr(v, "set_texts") and now - self._txt_t > 0.2:
+            last = cell.report.outcomes[-1] if cell.report.outcomes else None
+            err = (f"{last.pos_err_mm:.1f} mm / {last.rot_err_deg:.1f} deg"
+                   if last is not None and last.pos_err_mm is not None else "-")
+            v.set_texts((mujoco.mjtFontScale.mjFONTSCALE_150, mujoco.mjtGridPos.mjGRID_TOPLEFT,
+                         "Status\nGOOD bin\nDEFECT bin\nLast pose error",
+                         f"{cell.status}\n{cell.counts['GOOD']}\n{cell.counts['DEFECT']}\n{err}"))
+            self._txt_t = now
 
     def __call__(self, model, data):
         if not self.viewer.is_running():
             raise ViewerClosed
+        if self.cell is not None:
+            self._overlays()
         self.viewer.sync()
         lag = (data.time - self.t0_sim) / self.speed - (time.time() - self.t0_wall)
         if lag > 0:
             time.sleep(lag)
 
 
-def make_cell(parts, hook=None, frame_rate=30.0, cam_size=(1280, 720), mesh_dir=None):
+def make_cell(parts, hook=None, frame_rate=30.0, cam_size=(1280, 720), mesh_dir=None,
+              perception="estimate", depth_noise=True, seed=0):
     model = build_cell(parts, mesh_dir=mesh_dir)
     data = mujoco.MjData(model)
     robot = VirtualXArm(model, data, frame_hook=hook, frame_rate=frame_rate)
     robot.reset_to(C.INSPECTION_POSITION)
     robot.set_gripper_position(C.GRIPPER_OPEN)
     camera = SimWristCamera(model, *cam_size)
-    return model, data, robot, SortingCell(model, data, robot, camera, parts)
+    estimator = None
+    if perception == "estimate":
+        from xarm5_twin.pose_estimation import DepthNoise, ModelPoseEstimator
+        estimator = ModelPoseEstimator(camera, noise=DepthNoise() if depth_noise else None, seed=seed)
+    return model, data, robot, SortingCell(model, data, robot, camera, parts, estimator=estimator)
 
 
 # ----------------------------------------------------------------------------- modes
@@ -178,7 +222,9 @@ def print_outcomes(outcomes, report) -> None:
 def run_single(args) -> None:
     rng = random.Random(args.seed)
     parts = choose_parts(args, rng)
-    model, data, robot, cell = make_cell(parts, frame_rate=args.fps, mesh_dir=args.mesh_dir)
+    model, data, robot, cell = make_cell(parts, frame_rate=args.fps, mesh_dir=args.mesh_dir,
+                                         perception=args.perception, depth_noise=not args.no_depth_noise,
+                                         seed=args.seed)
     writer = viewer = None
     if args.record:
         writer = VideoWriter(model, Path(args.record), args.width, args.height, args.fps, args.camera)
@@ -186,6 +232,7 @@ def run_single(args) -> None:
         robot.frame_hook = writer
     elif args.viewer:
         viewer = ViewerSync(model, data, speed=args.speed)
+        viewer.cell = cell
         robot.frame_hook = viewer
         robot.frame_period = 1.0 / 60.0
         print("Viewer: drag = rotate, right-drag = move, scroll = zoom, Tab = panels. Close the window to quit.")
@@ -235,7 +282,9 @@ def run_trials(args) -> None:
     t_wall = time.time()
     for i in range(args.trials):
         parts = choose_parts(args, rng)
-        _, _, _, cell = make_cell(parts, cam_size=(640, 360), mesh_dir=args.mesh_dir)
+        _, _, _, cell = make_cell(parts, cam_size=(1280, 720) if args.perception == "estimate" else (640, 360),
+                                  mesh_dir=args.mesh_dir, perception=args.perception,
+                                  depth_noise=not args.no_depth_noise, seed=args.seed + i)
         rep = cell.run_cycle(rng, pose_noise_mm=args.pose_noise_mm, flip_label_prob=args.flip_label_prob)
         rows.extend(rep.outcomes)
         ok = sum(o.sorted_correctly for o in rep.outcomes)
@@ -248,6 +297,11 @@ def run_trials(args) -> None:
     print(f"sorted into right bin  : {sum(o.sorted_correctly for o in rows) / max(n, 1):.1%}")
     if rows:
         print(f"motion time per part   : {statistics.mean(o.motion_time_s for o in rows):.1f} s (sim)")
+    pe = [o.pos_err_mm for o in rows if o.pos_err_mm is not None]
+    if pe:
+        re_ = [o.rot_err_deg for o in rows if o.rot_err_deg is not None]
+        print(f"pose estimation error  : {statistics.mean(pe):.1f} mm mean, {np.percentile(pe, 95):.1f} mm p95; "
+              f"{statistics.mean(re_):.1f} deg mean, {np.percentile(re_, 95):.1f} deg p95")
     for kind in sorted({o.kind for o in rows}):
         ks = [o for o in rows if o.kind == kind]
         if ks:
@@ -277,7 +331,10 @@ def main() -> None:
     ap.add_argument("--cycles", type=int, default=0,
                     help="sorting cycles; parts are put back at new spots between cycles "
                          "(default: 1, or endless with --viewer)")
-    ap.add_argument("--pose-noise-mm", type=float, default=0.0, help="std-dev of XY detection noise")
+    ap.add_argument("--perception", choices=["estimate", "truth"], default="estimate",
+                    help="estimate = 6-DoF pose from simulated depth (default); truth = simulator's exact pose")
+    ap.add_argument("--no-depth-noise", action="store_true", help="perfect depth instead of D435-style noise")
+    ap.add_argument("--pose-noise-mm", type=float, default=0.0, help="extra std-dev of XY detection noise")
     ap.add_argument("--flip-label-prob", type=float, default=0.0, help="probability of a wrong GOOD/DEFECT label")
     ap.add_argument("--set", action="append", default=[], metavar="PART.KEY=VALUE",
                     help="override a grasp parameter, e.g. rectangle.z_grasp=20")
