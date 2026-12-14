@@ -2,7 +2,7 @@
 
 **ROS 2 Humble · FoundationPose 6-DoF pose estimation · RGB-D defect detection · MuJoCo digital twin**
 
-[![CI](https://github.com/shahriar-tasnim/xarm_ros2_ws/actions/workflows/ci.yml/badge.svg)](https://github.com/shahriar-tasnim/xarm_ros2_ws/actions/workflows/ci.yml)
+[![CI](https://github.com/shahriar-tasnim/vision-guided-quality-sorting/actions/workflows/ci.yml/badge.svg)](https://github.com/shahriar-tasnim/vision-guided-quality-sorting/actions/workflows/ci.yml)
 ![ROS 2 Humble](https://img.shields.io/badge/ROS%202-Humble-22314E?logo=ros)
 ![Python 3.10](https://img.shields.io/badge/Python-3.10-3776AB?logo=python&logoColor=white)
 ![MuJoCo](https://img.shields.io/badge/MuJoCo-digital%20twin-0A7BBB)
@@ -167,7 +167,7 @@ See [digital_twin/README.md](digital_twin/README.md).
 ## Repository layout
 
 ```
-xarm_ros2_ws/
+vision-guided-quality-sorting/      # cloned as the ROS 2 workspace ~/xarm_ros2_ws
 ├── perception/                     # FoundationPose + SAM node with defect detection
 │   ├── foundationpose_ros_multi.py
 │   ├── roi_select.py               # pick the inspection ROI on a live RealSense frame
@@ -202,6 +202,7 @@ python digital_twin/run_twin.py --viewer          # or --record demo.mp4 on a he
 RealSense D435i.
 
 ```bash
+git clone https://github.com/shahriar-tasnim/vision-guided-quality-sorting.git ~/xarm_ros2_ws
 cd ~/xarm_ros2_ws && colcon build --symlink-install && source install/setup.bash
 ros2 launch foundationpose_bridge fp_detObj_to_robot_api_launch.py robot_type:=xarm dof:=5 robot_ip:=<ROBOT_IP>
 ros2 launch foundationpose_bridge fp_grasp_xarm_launch.py robot_type:=xarm dof:=5
