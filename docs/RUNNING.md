@@ -10,7 +10,7 @@ Tested setup: Ubuntu 22.04, ROS 2 Humble, CUDA 12.x, Python 3.10, conda.
 ## 1. Build the ROS 2 workspace
 
 ```bash
-git clone https://github.com/shahriar-tasnim/xarm_ros2_ws.git ~/xarm_ros2_ws
+git clone https://github.com/shahriar-tasnim/vision-guided-quality-sorting.git ~/xarm_ros2_ws
 cd ~/xarm_ros2_ws
 rosdep install --from-paths src --ignore-src -r -y
 colcon build --symlink-install
