@@ -31,13 +31,14 @@ both images. This suggests the hand-eye calibration and camera model are consist
 pip install -r digital_twin/requirements.txt
 cd digital_twin
 
-python run_twin.py                                   # one cycle, prints a report
+python run_twin.py                                   # one cycle with all 6 parts, prints a report
+python run_twin.py --scenario default                # the 3-part thesis demo instead
 python run_twin.py --viewer                          # 3-D window; keeps sorting new layouts until closed
 python run_twin.py --viewer --speed 2 --cycles 3     # twice real time, 3 cycles (macOS: use mjpython)
 python run_twin.py --record twin.mp4                 # video with wrist-camera picture-in-picture
 python run_twin.py --save-wrist wrist.png --json detections.json
 python run_twin.py --trials 40 --scenario random                     # Monte-Carlo
-python -m pytest                                     # 28 tests, about 20 s
+python -m pytest                                     # 29 tests, about 20 s
 ```
 
 Headless machines render through EGL automatically. No ROS installation is needed.
@@ -60,6 +61,15 @@ Mesh parts are reported at the centre of their oriented bounding box, the same w
 `foundationpose_ros_multi.py` reports them (`pose @ inv(to_origin)`). The grasp-feasibility check
 therefore behaves as it would on the robot. The full checklist for adding a part to both the robot
 and the twin is in [docs/RUNNING.md](../docs/RUNNING.md#6-adding-a-new-object).
+
+## Parts and scenarios
+
+The default scenario (`--scenario full`) puts **every part in both conditions** on the table:
+GOOD and DEFECT cube, rectangle and cylinder, on a six-slot grid inside the inspection ROI.
+DEFECT parts carry visible damage markers: a through-hole on the top face, plus a chipped corner on
+the cube and the rectangle. Between cycles the six parts are shuffled into new grid slots.
+`--scenario default` gives the original 3-part demo (good cube, defective rectangle, good cylinder),
+and `--scenario random` gives random parts and labels.
 
 ## Pose estimation
 

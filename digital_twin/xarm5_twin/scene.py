@@ -180,16 +180,32 @@ def spawn_pose(part: PartSpec, x_mm: float, y_mm: float, yaw_deg: float):
     return [x_mm / 1000 - rot[0], y_mm / 1000 - rot[1], -V[:, 2].min() + 0.002], _quat_z(yaw)
 
 
-def relocate_parts(model: mujoco.MjModel, data: mujoco.MjData, parts: list[PartSpec],
-                   rng: random.Random, yaw_jitter_deg: float = 3.0, min_gap_mm: float = 110.0) -> None:
-    """Put every part back on the table at a new random spot in the ROI (for repeated cycles)."""
+# Six-slot grid inside the inspection ROI (mm). Rows are 110 mm apart in Y; columns are 125 mm
+# apart in X, so open fingers (89 mm) on one part clear the 115 mm rectangle next to it.
+GRID_SLOTS = [(x, y) for y in (-75.0, 35.0, 145.0) for x in (225.0, 350.0)]
+
+
+def sample_layout(n: int, rng: random.Random, min_gap_mm: float = 110.0) -> list[tuple[float, float]]:
+    """n non-overlapping (x, y) spots in the ROI: free placement for <= 3 parts, jittered grid above."""
+    if n > 3:
+        if n > len(GRID_SLOTS):
+            raise ValueError(f"at most {len(GRID_SLOTS)} parts fit in the inspection ROI")
+        slots = rng.sample(GRID_SLOTS, n)
+        return [(x + rng.uniform(-8, 8), y + rng.uniform(-8, 8)) for x, y in slots]
     placed: list[tuple[float, float]] = []
-    for part in parts:
-        for _ in range(2000):
-            x, y = rng.uniform(220.0, 370.0), rng.uniform(-90.0, 150.0)
-            if all(math.hypot(x - px, y - py) >= min_gap_mm for px, py in placed):
-                break
-        placed.append((x, y))
+    for _ in range(5000):
+        if len(placed) == n:
+            break
+        x, y = rng.uniform(220.0, 370.0), rng.uniform(-90.0, 150.0)
+        if all(math.hypot(x - px, y - py) >= min_gap_mm for px, py in placed):
+            placed.append((x, y))
+    return placed
+
+
+def relocate_parts(model: mujoco.MjModel, data: mujoco.MjData, parts: list[PartSpec],
+                   rng: random.Random, yaw_jitter_deg: float = 3.0) -> None:
+    """Put every part back on the table at a new random spot in the ROI (for repeated cycles)."""
+    for part, (x, y) in zip(parts, sample_layout(len(parts), rng)):
         pos, quat = spawn_pose(part, x, y, rng.uniform(-yaw_jitter_deg, yaw_jitter_deg))
         jnt = model.body(part.body_name).jntadr[0]
         qa, da = model.jnt_qposadr[jnt], model.jnt_dofadr[jnt]
@@ -271,9 +287,18 @@ def default_parts() -> list[PartSpec]:
     ]
 
 
+def full_parts() -> list[PartSpec]:
+    """Every part in both conditions: GOOD and DEFECT cube, rectangle and cylinder."""
+    layout = {
+        ("cube", "GOOD"): GRID_SLOTS[0], ("rectangle", "DEFECT"): GRID_SLOTS[1],
+        ("cylinder", "DEFECT"): GRID_SLOTS[2], ("cube", "DEFECT"): GRID_SLOTS[3],
+        ("rectangle", "GOOD"): GRID_SLOTS[4], ("cylinder", "GOOD"): GRID_SLOTS[5],
+    }
+    return [PartSpec(kind, x, y, 0.0, label) for (kind, label), (x, y) in layout.items()]
+
+
 def random_parts(rng: random.Random, n: int = 3, defect_rate: float = 0.5,
-                 yaw_jitter_deg: float = 3.0, min_gap_mm: float = 110.0,
-                 kinds: Optional[list[str]] = None) -> list[PartSpec]:
+                 yaw_jitter_deg: float = 3.0, kinds: Optional[list[str]] = None) -> list[PartSpec]:
     """Random, non-overlapping placements inside a reachable sub-region of the ROI.
 
     Yaw jitter is small because the real grasp table uses a fixed yaw per part
@@ -281,15 +306,8 @@ def random_parts(rng: random.Random, n: int = 3, defect_rate: float = 0.5,
     """
     kinds = list(kinds) if kinds else ["cube", "rectangle", "cylinder"]
     rng.shuffle(kinds)
-    placed: list[PartSpec] = []
-    tries = 0
-    while len(placed) < n and tries < 2000:
-        tries += 1
-        x = rng.uniform(220.0, 370.0)
-        y = rng.uniform(-90.0, 150.0)
-        if any(math.hypot(x - p.x_mm, y - p.y_mm) < min_gap_mm for p in placed):
-            continue
-        kind = kinds[len(placed) % len(kinds)]
+    placed = []
+    for i, (x, y) in enumerate(sample_layout(n, rng)):
         label = "DEFECT" if rng.random() < defect_rate else "GOOD"
-        placed.append(PartSpec(kind, x, y, rng.uniform(-yaw_jitter_deg, yaw_jitter_deg), label))
+        placed.append(PartSpec(kinds[i % len(kinds)], x, y, rng.uniform(-yaw_jitter_deg, yaw_jitter_deg), label))
     return placed

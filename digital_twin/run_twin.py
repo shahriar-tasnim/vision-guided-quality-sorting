@@ -42,7 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from xarm5_twin import cell_config as C  # noqa: E402
 from xarm5_twin.perception import SimWristCamera  # noqa: E402
 from xarm5_twin.robot import VirtualXArm  # noqa: E402
-from xarm5_twin.scene import (available_kinds, build_cell, default_parts, find_meshes,  # noqa: E402
+from xarm5_twin.scene import (available_kinds, build_cell, default_parts, find_meshes, full_parts,  # noqa: E402
                               parse_parts, random_parts, relocate_parts)
 from xarm5_twin.sorting import SortingCell  # noqa: E402
 
@@ -208,7 +208,7 @@ def choose_parts(args, rng):
     if args.scenario == "random" or args.kinds:
         kinds = args.kinds.split(",") if args.kinds else None
         return random_parts(rng, n=args.n_parts or (len(kinds) if kinds else 3), kinds=kinds)
-    return default_parts()
+    return full_parts() if args.scenario == "full" else default_parts()
 
 
 def print_outcomes(outcomes, report) -> None:
@@ -311,7 +311,8 @@ def run_trials(args) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--scenario", choices=["default", "random"], default="default")
+    ap.add_argument("--scenario", choices=["full", "default", "random"], default="full",
+                    help="full = GOOD + DEFECT of every part (6); default = the 3-part thesis demo; random")
     ap.add_argument("--parts", nargs="+", metavar="NAME@X,Y[,YAW][:LABEL]",
                     help="explicit layout in mm, e.g. cube@235,70 hexnut@300,120,0:DEFECT")
     ap.add_argument("--kinds", help="comma-separated objects for random layouts, e.g. cube,hexnut")

@@ -194,3 +194,28 @@ def test_full_cycle_with_pose_estimation():
         assert all(o.pos_err_mm is not None and o.pos_err_mm < 5.0 for o in report.outcomes)
     finally:
         C.GRASP_CONFIGS["rectangle"]["z_grasp"] = 25.0
+
+
+def test_full_scenario_sorts_good_and_defect_of_every_part():
+    """GOOD + DEFECT cube, rectangle and cylinder; estimated poses; every part ends in its bin."""
+    from xarm5_twin.pose_estimation import DepthNoise, ModelPoseEstimator
+    from xarm5_twin.scene import full_parts
+
+    parts = full_parts()
+    assert {(p.kind, p.label) for p in parts} == {(k, lab) for k in ("cube", "rectangle", "cylinder")
+                                                  for lab in ("GOOD", "DEFECT")}
+    C.GRASP_CONFIGS["rectangle"]["z_grasp"] = 20.0
+    try:
+        model = build_cell(parts)
+        data = mujoco.MjData(model)
+        robot = VirtualXArm(model, data)
+        robot.reset_to(C.INSPECTION_POSITION)
+        robot.set_gripper_position(C.GRIPPER_OPEN)
+        cam = SimWristCamera(model, 1280, 720)
+        cell = SortingCell(model, data, robot, cam, parts,
+                           estimator=ModelPoseEstimator(cam, noise=DepthNoise(), seed=2))
+        report = cell.run_cycle(random.Random(0))
+        assert len(report.outcomes) == 6
+        assert all(o.sorted_correctly for o in report.outcomes), report.log
+    finally:
+        C.GRASP_CONFIGS["rectangle"]["z_grasp"] = 25.0
