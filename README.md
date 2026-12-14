@@ -7,12 +7,16 @@
 ![Python 3.10](https://img.shields.io/badge/Python-3.10-3776AB?logo=python&logoColor=white)
 ![MuJoCo](https://img.shields.io/badge/MuJoCo-digital%20twin-0A7BBB)
 ![License](https://img.shields.io/badge/license-BSD--3--Clause-blue)
+[![DOI](https://img.shields.io/badge/DOI-10.1109%2FINTCEC70253.2026.11764902-blue)](https://doi.org/10.1109/INTCEC70253.2026.11764902)
 
 An xArm5 inspects parts with a wrist-mounted Intel RealSense D435i. For each part it
 estimates the 6-DoF pose with FoundationPose + SAM and checks the part for defects against a
 calibrated depth and shape baseline. It then picks the part and drops it in a **GOOD** or a
 **DEFECT** bin. The repository also contains a **MuJoCo digital twin** of the cell that runs the
 same grasp logic, so changes can be tested in simulation first.
+
+> 📄 **Published at IEEE INTCEC 2026:** *[Foundation Models Meet Quality Control: Pose Estimation and Depth Anomaly Detection for Robotic Sorting](https://doi.org/10.1109/INTCEC70253.2026.11764902)*
+> DOI: [10.1109/INTCEC70253.2026.11764902](https://doi.org/10.1109/INTCEC70253.2026.11764902) · [How to cite](#citation)
 
 <p align="center">
   <img src="docs/images/twin_demo.gif" width="85%" alt="Digital twin sorting GOOD and DEFECT parts with estimated poses"/>
@@ -232,6 +236,16 @@ metrics collection: **[docs/RUNNING.md](docs/RUNNING.md)**.
   instead of module constants would make it easier to reuse.
 * Next for the twin: calibrate the table height and TCP offset from a few measured robot poses, and
   feed its simulated RGB-D into the real perception node for end-to-end tests in simulation.
+
+## Citation
+
+If you use this work, please cite the paper:
+
+> **Foundation Models Meet Quality Control: Pose Estimation and Depth Anomaly Detection for Robotic Sorting.**
+> IEEE INTCEC 2026. DOI: [10.1109/INTCEC70253.2026.11764902](https://doi.org/10.1109/INTCEC70253.2026.11764902)
+
+The full reference (authors, pages) and BibTeX can be exported from the
+[IEEE Xplore page](https://ieeexplore.ieee.org/document/11764902) via **Cite This**.
 
 ## Acknowledgements
 
