@@ -1,0 +1,9 @@
+# Keep GitHub language stats focused on this project's code
+src/third_party/** linguist-vendored
+digital_twin/models/assets/** linguist-vendored
+
+*.stl binary
+*.png binary
+*.jpg binary
+*.gif binary
+*.obj -diff

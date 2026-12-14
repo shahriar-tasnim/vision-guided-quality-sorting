@@ -1,25 +1,26 @@
-from setuptools import setup
 import os
 from glob import glob
+
+from setuptools import setup
 
 package_name = 'foundationpose_bridge'
 
 setup(
     name=package_name,
-    version='0.0.1',
+    version='0.1.0',
     packages=[package_name],
     data_files=[
         ('share/ament_index/resource_index/packages', ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
-        # Install launch files (assuming in launch/ dir)
         (os.path.join('share', package_name, 'launch'), glob('launch/*.py')),
+        (os.path.join('share', package_name, 'config'), glob('config/*')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
-    maintainer='cxt13',
-    maintainer_email='your@email.com',
-    description='Bridge for FoundationPose with xArm grasping',
-    license='BSD',  # Or your license
+    maintainer='Shahriar Tasnim',
+    maintainer_email='stchowdhury11@gmail.com',
+    description='FoundationPose -> xArm5 bridge: base-frame transforms and GOOD/DEFECT pick-and-sort.',
+    license='BSD-3-Clause',
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [

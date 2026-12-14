@@ -2,35 +2,38 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>foundationpose_bridge</name>
-  <version>0.0.0</version>
-  <description>TODO: Package description</description>
-  <maintainer email="stchowdhury11@gmail.com">stasnim</maintainer>
-  <license>TODO: License declaration</license>
-  
+  <version>0.1.0</version>
+  <description>
+    Bridges FoundationPose 6-DoF detections and GOOD/DEFECT decisions to a uFactory xArm5:
+    transforms averaged object poses into the robot base frame and runs the
+    pick-and-sort grasp sequence into GOOD / DEFECT bins.
+  </description>
+  <maintainer email="stchowdhury11@gmail.com">Shahriar Tasnim</maintainer>
+  <license>BSD-3-Clause</license>
+
   <buildtool_depend>ament_python</buildtool_depend>
-  
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>vision_msgs</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>tf2_geometry_msgs</exec_depend>
+  <exec_depend>tf_transformations</exec_depend>
+  <exec_depend>xarm_msgs</exec_depend>
+  <exec_depend>xarm_api</exec_depend>
+  <exec_depend>xarm_description</exec_depend>
+  <exec_depend>d435i_xarm_setup</exec_depend>
+  <exec_depend>realsense2_camera</exec_depend>
+
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>
   <test_depend>ament_pep257</test_depend>
   <test_depend>python3-pytest</test_depend>
-  <test_depend>ament_lint_auto</test_depend>
-  <test_depend>ament_lint_common</test_depend>
-  
-  
-  <exec_depend>launch_ros</exec_depend>
-  <exec_depend>rclpy</exec_depend>
-  <exec_depend>geometry_msgs</exec_depend>
-  <exec_depend>xarm_msgs</exec_depend>
-  <exec_depend>control_msgs</exec_depend>
-  <exec_depend>tf2_ros</exec_depend>
-  <exec_depend>tf2_geometry_msgs</exec_depend>
-  <exec_depend>python3-tf-transformations</exec_depend>
-  <exec_depend>xarm_moveit_config</exec_depend>
-  <exec_depend>tf_transformations</exec_depend>
-
 
   <export>
     <build_type>ament_python</build_type>
-
   </export>
 </package>

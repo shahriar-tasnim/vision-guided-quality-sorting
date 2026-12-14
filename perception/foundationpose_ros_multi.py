@@ -1,28 +1,29 @@
 #!/usr/bin/env python3
 """
-CALIBRATED POSE ESTIMATION WITH MULTI-VIEW CALIBRATION
-=======================================================
+FoundationPose + SAM perception node with calibration-based defect detection.
+================================================================================
 
-This version supports MULTI-VIEW CALIBRATION to capture objects from different
-angles/positions for more robust baseline statistics.
+What it does
+- Segments parts inside a fixed image ROI with SAM (ultralytics), matches each mask to a
+  reference mesh (demo_data/<name>/<name>.obj) and tracks its 6-DoF pose with FoundationPose.
+- Classifies every part GOOD / DEFECT by comparing depth + contour statistics against a
+  per-object baseline captured during calibration (six independent checks: void ratio,
+  solidity, depth IQR/std, centre-edge depth, convexity defects, inner holes).
+- Publishes /pose_estimation/detected_objects (vision_msgs/Detection3DArray) and
+  /anomaly_detection/result (std_msgs/String JSON) for foundationpose_bridge.
 
-MULTI-VIEW CALIBRATION:
-- After clicking an object, you'll be prompted to reposition it multiple times
-- Each view captures statistics from a different angle
-- Statistics are aggregated (median + range) across all views
-- This ensures no corners/features are missed
+Calibration
+- Click a known-GOOD reference part; it is captured from several views (optionally with the
+  robot moving the wrist camera through CALIBRATION_WAYPOINTS) and the median + range of each
+  statistic is stored in ~/fp_calibration.json (example: perception/config/fp_calibration.json).
 
-USAGE:
-    # Normal operation with multi-view calibration (default 3 views)
-    python3 foundationpose_ros_multi_multiview.py
-    
-    # Custom number of calibration views
-    python3 foundationpose_ros_multi_multiview.py --calibration_views 5
-    
-    # Single view (original behavior)
-    python3 foundationpose_ros_multi_multiview.py --calibration_views 1
-
-CALIBRATION FILE: ~/fp_calibration.json
+Usage (run from the FoundationPoseROS2 checkout, see docs/RUNNING.md)
+    python3 foundationpose_ros_multi.py                          # detect + sort
+    python3 foundationpose_ros_multi.py --calibration_views 5    # number of calibration views
+    python3 foundationpose_ros_multi.py --reset_calibration      # start calibration from scratch
+    python3 foundationpose_ros_multi.py --add_objects            # keep saved calibration, calibrate new parts
+    python3 foundationpose_ros_multi.py --collect_metrics        # label each decision g/d -> thesis_metrics/
+    python3 foundationpose_ros_multi.py --save_images            # save annotated decision images
 """
 
 import sys
@@ -126,6 +127,8 @@ parser.add_argument('--calibration_views', type=int, default=CALIBRATION_VIEWS, 
 parser.add_argument('--decision_frames', type=int, default=DECISION_FRAMES)
 parser.add_argument('--quality_threshold', type=float, default=QUALITY_THRESHOLD)
 parser.add_argument('--reset_calibration', action='store_true', help='Delete existing calibration')
+parser.add_argument('--add_objects', action='store_true',
+                    help='Keep the saved calibration but open the calibration screen to add new objects')
 parser.add_argument('--collect_metrics', action='store_true', help='Enable thesis metrics collection with manual labeling')
 parser.add_argument('--save_images', action='store_true', help='Save annotated PNG on each detection decision')
 args = parser.parse_args()
@@ -556,7 +559,7 @@ class CalibratedPoseEstimationNode(Node):
             
             self.get_logger().info(f"Loaded {loaded_count} calibration(s)")
             
-            if self.configured_objects:
+            if self.configured_objects and not args.add_objects:
                 self.setup_complete = True
                 self.robot_ready = True
                 self.last_activity_time = time.time()
@@ -2330,6 +2333,7 @@ class CalibratedPoseEstimationNode(Node):
             self.last_detection_vis = None
         
         # ============ METRICS COLLECTION WITH GROUND TRUTH ============
+        ground_truth = None  # stays None unless --collect_metrics is set (avoids UnboundLocalError)
         if args.collect_metrics:
             self.get_logger().info("")
             self.get_logger().info(">>> GROUND TRUTH LABELING <<<")

@@ -22,7 +22,7 @@ def launch_setup(context, *args, **kwargs):
         dof = '6'
 
     grasp_api_node = Node(
-        package='foundationpose_bridge',  # Assume your package name; replace if different
+        package='foundationpose_bridge',
         executable='fp_grasp_xarm_api',
         name='foundationpose_grasp_xarm_api',
         output='screen'

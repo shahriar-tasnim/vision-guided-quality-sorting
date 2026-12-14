@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  digital-twin:
+    runs-on: ubuntu-22.04
+    env:
+      MUJOCO_GL: osmesa
+      PYOPENGL_PLATFORM: osmesa
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: System libraries for offscreen rendering
+        run: sudo apt-get update && sudo apt-get install -y libosmesa6-dev libgl1-mesa-dri
+      - name: Install
+        run: pip install -r digital_twin/requirements.txt flake8
+      - name: Lint (syntax errors and undefined names)
+        run: flake8 --select=E9,F63,F7,F82 --show-source perception src/foundationpose_bridge digital_twin results
+      - name: Twin tests (includes real-robot config sync)
+        working-directory: digital_twin
+        run: python -m pytest -q
+      - name: One simulated sorting cycle
+        working-directory: digital_twin
+        run: python run_twin.py --tuned
+      - name: Detection metrics table
+        run: python results/summarize_metrics.py
+
+  ros2-build:
+    runs-on: ubuntu-22.04
+    container: ros:humble
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build foundationpose_bridge
+        # Built in its own workspace: its xArm/RealSense dependencies are run-time only, and building
+        # them (C++ SDK, librealsense) is out of scope for CI.
+        shell: bash
+        run: |
+          source /opt/ros/humble/setup.bash
+          mkdir -p /tmp/ws/src && cp -r src/foundationpose_bridge /tmp/ws/src/
+          cd /tmp/ws && colcon build
+          source install/setup.bash
+          ros2 pkg executables foundationpose_bridge

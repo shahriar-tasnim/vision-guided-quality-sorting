@@ -1,8 +1,0 @@
-[INFO] [launch]: All log files can be found below /home/stasnim/.ros/log/2025-11-06-16-33-00-221949-Precision-3650-Tower-22163
-[INFO] [launch]: Default logging verbosity is set to INFO
-[INFO] [static_transform_publisher-1]: process started with pid [22166]
-[static_transform_publisher-1] [WARN] [1762468380.278802219] []: Old-style arguments are deprecated; see --help for new-style arguments
-[static_transform_publisher-1] [INFO] [1762468380.288819645] [camera_to_base_static_tf]: Spinning until stopped - publishing transform
-[static_transform_publisher-1] translation: ('0.069780', '0.035819', '0.016790')
-[static_transform_publisher-1] rotation: ('0.002054', '0.008550', '0.718119', '0.695864')
-[static_transform_publisher-1] from 'link_base' to 'camera_color_optical_frame'

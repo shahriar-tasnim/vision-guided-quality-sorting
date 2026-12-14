@@ -1,0 +1,217 @@
+<!--
+  uFactory xArm5 + xArm Gripper + wrist-mounted Intel RealSense D435i (MJCF)
+
+  Sources
+  - Kinematics: xarm_description/config/kinematics/default/xarm5_default_kinematics.yaml
+  - Inertia:    xarm_description/config/link_inertial/xarm5_type5_HT_BR2.yaml
+  - Meshes:     xarm_description/meshes/xarm5/visual + meshes/gripper/xarm (BSD-3, UFACTORY)
+  - Gripper linkage and finger pads: adapted from MuJoCo Menagerie ufactory_xarm7
+    (https://github.com/google-deepmind/mujoco_menagerie, BSD-3).
+  - Camera pose: this project's eye-in-hand calibration
+    (src/foundationpose_bridge/config/xarm_rs_on_hand_calibration.calib), link_eef -> color optical frame.
+
+  Frames match the real robot / xArm API:
+  - "link_tcp" site = xArm TCP with the stock gripper TCP offset (z = 172 mm from the flange).
+  - Poses sent to the twin use the same [x, y, z (mm), roll, pitch, yaw (rad)] convention as /xarm/set_position.
+-->
+<mujoco model="xarm5">
+  <compiler angle="radian" autolimits="true" meshdir="assets"/>
+
+  <option integrator="implicitfast" cone="elliptic" impratio="10"/>
+
+  <asset>
+    <material name="xarm_white" rgba="0.92 0.92 0.92 1" specular="0.3" shininess="0.4"/>
+    <material name="xarm_gray" rgba="0.6 0.6 0.62 1"/>
+    <material name="xarm_black" rgba="0.15 0.15 0.15 1"/>
+    <material name="d435_body" rgba="0.12 0.12 0.13 1" specular="0.5"/>
+    <material name="d435_glass" rgba="0.02 0.02 0.03 1" specular="1" shininess="1"/>
+
+    <mesh name="link_base" file="link_base.stl"/>
+    <mesh name="link1" file="link1.stl"/>
+    <mesh name="link2" file="link2.stl"/>
+    <mesh name="link3" file="link3.stl"/>
+    <mesh name="link4" file="link4.stl"/>
+    <mesh name="link5" file="link5.stl"/>
+    <mesh name="gripper_base_link" file="gripper_base_link.stl"/>
+    <mesh name="left_outer_knuckle" file="gripper_left_outer_knuckle.stl"/>
+    <mesh name="left_finger" file="gripper_left_finger.stl"/>
+    <mesh name="left_inner_knuckle" file="gripper_left_inner_knuckle.stl"/>
+    <mesh name="right_outer_knuckle" file="gripper_right_outer_knuckle.stl"/>
+    <mesh name="right_finger" file="gripper_right_finger.stl"/>
+    <mesh name="right_inner_knuckle" file="gripper_right_inner_knuckle.stl"/>
+  </asset>
+
+  <default>
+    <default class="xarm5">
+      <geom type="mesh" material="xarm_white" contype="0" conaffinity="0" group="2"/>
+      <joint axis="0 0 1" armature="0.1" frictionloss="0.5" range="-3.1102 3.1102"/>
+      <!-- Stiff joint position servos: the twin tracks setpoints from the Cartesian planner. -->
+      <default class="big">
+        <joint damping="20"/>
+        <position kp="4000" kv="400" forcerange="-80 80"/>
+      </default>
+      <default class="mid">
+        <joint damping="10"/>
+        <position kp="2500" kv="250" forcerange="-50 50"/>
+      </default>
+      <default class="small">
+        <joint damping="5"/>
+        <position kp="1200" kv="120" forcerange="-30 30"/>
+      </default>
+      <default class="spring_link">
+        <joint range="0 0.85" stiffness="0.05" springref="2.62" damping="0.00125" armature="0" frictionloss="0"/>
+      </default>
+      <default class="driver">
+        <joint range="0 0.85" armature="0.005" damping="0.1" solreflimit="0.005 1" frictionloss="0"/>
+      </default>
+      <default class="follower">
+        <joint range="0 0.85" solreflimit="0.005 1" armature="0" frictionloss="0"/>
+      </default>
+      <default class="pad">
+        <geom type="box" contype="1" conaffinity="1" group="3" friction="1.0 0.02 0.001" condim="4"
+          solimp="0.95 0.99 0.001" solref="0.004 1" mass="0" priority="1" size="0.015 0.002 0.0095"
+          rgba="0.1 0.1 0.1 1"/>
+      </default>
+      <site size="0.004" rgba="1 0 0 1" group="4"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <body name="link_base" childclass="xarm5">
+      <inertial pos="-0.0198 0.0 0.0577" mass="2.7" diaginertia="0.0071 0.0068 0.0058"/>
+      <geom mesh="link_base"/>
+      <!-- simple collision proxy for the base so parts cannot be dropped inside it -->
+      <geom type="cylinder" size="0.065 0.06" pos="0 0 0.06" contype="1" conaffinity="1" group="3"/>
+
+      <body name="link1" pos="0 0 0.267" gravcomp="1">
+        <inertial pos="0.00013 0.0294 -0.01239" mass="2.3849"
+          fullinertia="0.005705 0.00489488 0.00334846 1.056e-05 -2.642e-05 -0.000890795"/>
+        <joint name="joint1" class="big"/>
+        <geom mesh="link1"/>
+
+        <body name="link2" quat="1 -1 0 0" gravcomp="1">
+          <inertial pos="0.03788 -0.2254 0.03447" mass="2.164"
+            fullinertia="0.0278053 0.00551739 0.02692536 0.0048865 0.000656695 -0.00466808"/>
+          <joint name="joint2" class="big" range="-2.059 2.0944"/>
+          <geom mesh="link2"/>
+
+          <body name="link3" pos="0.0535 -0.2845 0" gravcomp="1">
+            <inertial pos="0.06883 0.22985 0.00102" mass="2.121"
+              fullinertia="0.0373639 0.0058447 0.0359236 -0.00417385 0.00143647 0.0075398"/>
+            <joint name="joint3" class="mid" range="-3.1102 0.19198"/>
+            <geom mesh="link3"/>
+
+            <body name="link4" pos="0.0775 0.3425 0" gravcomp="1">
+              <inertial pos="0.06489 0.03122 0.00319" mass="1.3169"
+                fullinertia="0.00144315 0.0018275 0.00231563 -0.000455133 0.000291878 0.000132545"/>
+              <joint name="joint4" class="mid" range="-1.69297 3.1102"/>
+              <geom mesh="link4"/>
+
+              <body name="link5" pos="0.076 0.097 0" quat="1 -1 0 0" gravcomp="1">
+                <inertial pos="0 -0.00677 -0.01098" mass="0.17"
+                  fullinertia="9.3e-05 5.87e-05 0.000132 0 0 -3.6e-06"/>
+                <joint name="joint5" class="small"/>
+                <geom mesh="link5" material="xarm_gray"/>
+                <site name="link_eef" pos="0 0 0"/>
+
+                <!-- ============ Wrist camera (pose from hand-eye calibration) ============ -->
+                <body name="d435i" pos="0.06173 0.03743 0.00028" quat="0.716558 -0.002261 0.003672 -0.697514">
+                  <!-- body frame == camera_color_optical_frame (x right, y down, z forward) -->
+                  <geom type="box" size="0.045 0.0125 0.0125" pos="0.0175 0 -0.0125" material="d435_body"/>
+                  <geom type="cylinder" size="0.0055 0.001" pos="0 0 0.0001" material="d435_glass"/>
+                  <geom type="cylinder" size="0.0055 0.001" pos="-0.015 0 0.0001" material="d435_glass"/>
+                  <geom type="cylinder" size="0.0055 0.001" pos="0.035 0 0.0001" material="d435_glass"/>
+                  <geom type="box" size="0.012 0.004 0.02" pos="0.0175 -0.0165 -0.02" material="xarm_gray"/>
+                  <!-- MuJoCo cameras look along -z with +y up: rotate the optical frame 180 deg about x -->
+                  <camera name="wrist_d435i" quat="0 1 0 0" fovy="42.5"/>
+                  <site name="camera_color_optical_frame"/>
+                </body>
+
+                <!-- ============ xArm Gripper (G1) ============ -->
+                <body name="xarm_gripper_base_link" gravcomp="1">
+                  <inertial pos="-0.00065489 -0.0018497 0.048028" quat="0.997403 -0.0717512 -0.0061836 0.000477479"
+                    mass="0.54156" diaginertia="0.000471093 0.000332307 0.000254799"/>
+                  <geom mesh="gripper_base_link"/>
+                  <body name="left_outer_knuckle" pos="0 0.035 0.059098" gravcomp="1">
+                    <inertial pos="0 0.021559 0.015181" quat="0.47789 0.87842 0 0" mass="0.033618"
+                      diaginertia="1.9111e-05 1.79089e-05 1.90167e-06"/>
+                    <joint name="left_driver_joint" axis="1 0 0" class="driver"/>
+                    <geom material="xarm_black" mesh="left_outer_knuckle"/>
+                    <body name="left_finger" pos="0 0.035465 0.042039" gravcomp="1">
+                      <inertial pos="0 -0.016413 0.029258" quat="0.697634 0.115353 -0.115353 0.697634"
+                        mass="0.048304" diaginertia="1.88037e-05 1.7493e-05 3.56792e-06"/>
+                      <joint name="left_finger_joint" axis="-1 0 0" class="follower"/>
+                      <geom material="xarm_black" mesh="left_finger"/>
+                      <geom class="pad" name="left_pad_1" pos="0 -0.024003 0.032"/>
+                      <geom class="pad" name="left_pad_2" pos="0 -0.024003 0.050"/>
+                    </body>
+                  </body>
+                  <body name="left_inner_knuckle" pos="0 0.02 0.074098" gravcomp="1">
+                    <inertial pos="1.86601e-06 0.0220468 0.0261335" quat="0.664139 -0.242732 0.242713 0.664146"
+                      mass="0.0230126" diaginertia="8.34216e-06 6.0949e-06 2.75601e-06"/>
+                    <joint name="left_inner_knuckle_joint" axis="1 0 0" class="spring_link"/>
+                    <geom material="xarm_black" mesh="left_inner_knuckle"/>
+                  </body>
+                  <body name="right_outer_knuckle" pos="0 -0.035 0.059098" gravcomp="1">
+                    <inertial pos="0 -0.021559 0.015181" quat="0.87842 0.47789 0 0" mass="0.033618"
+                      diaginertia="1.9111e-05 1.79089e-05 1.90167e-06"/>
+                    <joint name="right_driver_joint" axis="-1 0 0" class="driver"/>
+                    <geom material="xarm_black" mesh="right_outer_knuckle"/>
+                    <body name="right_finger" pos="0 -0.035465 0.042039" gravcomp="1">
+                      <inertial pos="0 0.016413 0.029258" quat="0.697634 -0.115356 0.115356 0.697634"
+                        mass="0.048304" diaginertia="1.88038e-05 1.7493e-05 3.56779e-06"/>
+                      <joint name="right_finger_joint" axis="1 0 0" class="follower"/>
+                      <geom material="xarm_black" mesh="right_finger"/>
+                      <geom class="pad" name="right_pad_1" pos="0 0.024003 0.032"/>
+                      <geom class="pad" name="right_pad_2" pos="0 0.024003 0.050"/>
+                    </body>
+                  </body>
+                  <body name="right_inner_knuckle" pos="0 -0.02 0.074098" gravcomp="1">
+                    <inertial pos="1.866e-06 -0.022047 0.026133" quat="0.66415 0.242702 -0.242721 0.664144"
+                      mass="0.023013" diaginertia="8.34209e-06 6.0949e-06 2.75601e-06"/>
+                    <joint name="right_inner_knuckle_joint" axis="-1 0 0" class="spring_link"/>
+                    <geom material="xarm_black" mesh="right_inner_knuckle"/>
+                  </body>
+                  <!-- xArm TCP with the stock gripper offset (same as xarm_gripper_macro joint_tcp) -->
+                  <site name="link_tcp" pos="0 0 0.172"/>
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <contact>
+    <exclude body1="right_inner_knuckle" body2="right_outer_knuckle"/>
+    <exclude body1="right_inner_knuckle" body2="right_finger"/>
+    <exclude body1="left_inner_knuckle" body2="left_outer_knuckle"/>
+    <exclude body1="left_inner_knuckle" body2="left_finger"/>
+    <exclude body1="left_finger" body2="right_finger"/>
+  </contact>
+
+  <tendon>
+    <fixed name="split">
+      <joint joint="right_driver_joint" coef="0.5"/>
+      <joint joint="left_driver_joint" coef="0.5"/>
+    </fixed>
+  </tendon>
+
+  <equality>
+    <connect anchor="0 0.015 0.015" body1="right_finger" body2="right_inner_knuckle" solref="0.005 1"/>
+    <connect anchor="0 -0.015 0.015" body1="left_finger" body2="left_inner_knuckle" solref="0.005 1"/>
+    <joint joint1="left_driver_joint" joint2="right_driver_joint" polycoef="0 1 0 0 0" solref="0.005 1"/>
+  </equality>
+
+  <actuator>
+    <position name="act1" joint="joint1" class="big" ctrlrange="-3.1102 3.1102"/>
+    <position name="act2" joint="joint2" class="big" ctrlrange="-2.059 2.0944"/>
+    <position name="act3" joint="joint3" class="mid" ctrlrange="-3.1102 0.19198"/>
+    <position name="act4" joint="joint4" class="mid" ctrlrange="-1.69297 3.1102"/>
+    <position name="act5" joint="joint5" class="small" ctrlrange="-3.1102 3.1102"/>
+    <!-- 0 = open, 255 = closed (Menagerie convention). The twin maps xArm gripper units (0..850) onto this. -->
+    <general name="gripper" tendon="split" forcerange="-50 50" ctrlrange="0 255" biastype="affine"
+      gainprm="0.333" biasprm="0 -100 -10"/>
+  </actuator>
+</mujoco>
