@@ -235,7 +235,8 @@ def run_single(args) -> None:
         viewer.cell = cell
         robot.frame_hook = viewer
         robot.frame_period = 1.0 / 60.0
-        print("Viewer: drag = rotate, right-drag = move, scroll = zoom, Tab = panels. Close the window to quit.")
+        print("Viewer: drag = rotate, right-drag = move, scroll = zoom, Tab = panels. "
+              "Close the window or press Ctrl+C here to quit.")
     robot._next_frame_t = data.time
 
     cycles = args.cycles if args.cycles > 0 else (10 ** 9 if viewer else 1)
@@ -252,11 +253,18 @@ def run_single(args) -> None:
             print_outcomes(report.outcomes[n_before:], report)
         if viewer is not None:
             print("\nDone. The window stays open: you can still move the camera or drag parts "
-                  "(double-click a part, then Ctrl + right-drag). Close it to quit.")
+                  "(double-click a part, then Ctrl + right-drag). Close it or press Ctrl+C to quit.")
             while True:
                 robot.wait(0.05)
     except ViewerClosed:
         print("Viewer closed.")
+        return
+    except KeyboardInterrupt:  # Ctrl+C in the terminal
+        print("\nStopped (Ctrl+C).", flush=True)
+        if viewer is not None:
+            # The viewer renders on its own thread; tearing it down mid-frame makes GLFW/X11
+            # print errors, so end the process directly (the window closes with it).
+            os._exit(0)
         return
 
     if args.save_wrist:
