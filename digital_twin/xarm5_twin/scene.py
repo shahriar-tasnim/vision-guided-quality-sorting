@@ -168,12 +168,42 @@ def _add_defect_markers(body, h_top: float, top_xy=(0.0, 0.0), corner_xy=None) -
                       contype=0, conaffinity=0, density=0, group=1)
 
 
+def spawn_pose(part: PartSpec, x_mm: float, y_mm: float, yaw_deg: float):
+    """Free-joint pose (pos, quat) that puts the part's footprint centre at (x, y) on the table."""
+    yaw = math.radians(yaw_deg)
+    if part.mesh is None:
+        return [x_mm / 1000, y_mm / 1000, part.height / 2 + 0.0005], _quat_z(yaw)
+    V = part.mesh.vertices
+    c, s = math.cos(yaw), math.sin(yaw)
+    cxy = (V[:, :2].min(0) + V[:, :2].max(0)) / 2
+    rot = np.array([c * cxy[0] - s * cxy[1], s * cxy[0] + c * cxy[1]])
+    return [x_mm / 1000 - rot[0], y_mm / 1000 - rot[1], -V[:, 2].min() + 0.002], _quat_z(yaw)
+
+
+def relocate_parts(model: mujoco.MjModel, data: mujoco.MjData, parts: list[PartSpec],
+                   rng: random.Random, yaw_jitter_deg: float = 3.0, min_gap_mm: float = 110.0) -> None:
+    """Put every part back on the table at a new random spot in the ROI (for repeated cycles)."""
+    placed: list[tuple[float, float]] = []
+    for part in parts:
+        for _ in range(2000):
+            x, y = rng.uniform(220.0, 370.0), rng.uniform(-90.0, 150.0)
+            if all(math.hypot(x - px, y - py) >= min_gap_mm for px, py in placed):
+                break
+        placed.append((x, y))
+        pos, quat = spawn_pose(part, x, y, rng.uniform(-yaw_jitter_deg, yaw_jitter_deg))
+        jnt = model.body(part.body_name).jntadr[0]
+        qa, da = model.jnt_qposadr[jnt], model.jnt_dofadr[jnt]
+        data.qpos[qa:qa + 3] = pos
+        data.qpos[qa + 3:qa + 7] = quat
+        data.qvel[da:da + 6] = 0.0
+    mujoco.mj_forward(model, data)
+
+
 def _add_primitive_part(spec: mujoco.MjSpec, part: PartSpec) -> None:
     p = C.PARTS[part.kind]
     h = part.height
-    body = spec.worldbody.add_body(name=part.body_name,
-                                   pos=[part.x_mm / 1000, part.y_mm / 1000, h / 2 + 0.0005],
-                                   quat=_quat_z(math.radians(part.yaw_deg)))
+    pos, quat = spawn_pose(part, part.x_mm, part.y_mm, part.yaw_deg)
+    body = spec.worldbody.add_body(name=part.body_name, pos=pos, quat=quat)
     body.add_freejoint()
     common = dict(rgba=list(p["rgba"]), mass=p["mass"], **_COMMON_CONTACT)
     if p["shape"] == "box":
@@ -191,17 +221,14 @@ def _add_mesh_part(spec: mujoco.MjSpec, part: PartSpec, colour) -> None:
     """Mesh part, body frame == mesh frame (like FoundationPose). Rests on its lowest face."""
     mp = part.mesh
     V = mp.vertices
-    yaw = math.radians(part.yaw_deg)
-    c, s = math.cos(yaw), math.sin(yaw)
     centre_xy = (V[:, :2].min(0) + V[:, :2].max(0)) / 2
-    rot_centre = np.array([c * centre_xy[0] - s * centre_xy[1], s * centre_xy[0] + c * centre_xy[1]])
-    pos = [part.x_mm / 1000 - rot_centre[0], part.y_mm / 1000 - rot_centre[1], -V[:, 2].min() + 0.002]
+    pos, quat = spawn_pose(part, part.x_mm, part.y_mm, part.yaw_deg)
     mesh_name = f"mesh_{part.kind}"
     if mesh_name not in {m.name for m in spec.meshes}:
         # convex-hull inertia: scanned / CAD meshes are often not watertight
         spec.add_mesh(name=mesh_name, file=str(mp.path.resolve()),
                       inertia=mujoco.mjtMeshInertia.mjMESH_INERTIA_CONVEX)
-    body = spec.worldbody.add_body(name=part.body_name, pos=pos, quat=_quat_z(yaw))
+    body = spec.worldbody.add_body(name=part.body_name, pos=pos, quat=quat)
     body.add_freejoint()
     body.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname=mesh_name, rgba=list(colour), mass=0.08,
                   **_COMMON_CONTACT)

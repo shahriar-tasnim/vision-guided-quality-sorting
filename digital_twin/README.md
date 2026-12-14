@@ -32,7 +32,8 @@ pip install -r digital_twin/requirements.txt
 cd digital_twin
 
 python run_twin.py                                   # one cycle, prints a report
-python run_twin.py --viewer                          # interactive MuJoCo viewer (macOS: use mjpython)
+python run_twin.py --viewer                          # 3-D window; keeps sorting new layouts until closed
+python run_twin.py --viewer --speed 2 --cycles 3     # twice real time, 3 cycles (macOS: use mjpython)
 python run_twin.py --record twin.mp4                 # video with wrist-camera picture-in-picture
 python run_twin.py --save-wrist wrist.png --json detections.json
 python run_twin.py --trials 40 --scenario random --pose-noise-mm 3   # Monte-Carlo

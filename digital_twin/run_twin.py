@@ -9,8 +9,8 @@ Examples
   # record a video (mp4 or gif) of the cycle with the wrist camera picture-in-picture
   python run_twin.py --record docs/twin_demo.mp4
 
-  # interactive MuJoCo viewer (needs a display)
-  python run_twin.py --viewer
+  # interactive MuJoCo viewer (needs a display); keeps sorting new layouts until you close it
+  python run_twin.py --viewer --set rectangle.z_grasp=20
 
   # Monte-Carlo: 50 random layouts with 3 mm pose noise
   python run_twin.py --trials 50 --scenario random --pose-noise-mm 3
@@ -43,7 +43,7 @@ from xarm5_twin import cell_config as C  # noqa: E402
 from xarm5_twin.perception import SimWristCamera  # noqa: E402
 from xarm5_twin.robot import VirtualXArm  # noqa: E402
 from xarm5_twin.scene import (available_kinds, build_cell, default_parts, find_meshes,  # noqa: E402
-                              parse_parts, random_parts)
+                              parse_parts, random_parts, relocate_parts)
 from xarm5_twin.sorting import SortingCell  # noqa: E402
 
 
@@ -121,19 +121,28 @@ class VideoWriter:
         print(f"saved {len(self.frames)} frames -> {self.path}")
 
 
-class ViewerSync:
-    """Keeps mujoco.viewer in (roughly) real time."""
+class ViewerClosed(Exception):
+    pass
 
-    def __init__(self, model, data):
+
+class ViewerSync:
+    """Interactive MuJoCo window that the simulation drives in (scaled) real time."""
+
+    def __init__(self, model, data, speed: float = 1.0):
         import mujoco.viewer
-        self.viewer = mujoco.viewer.launch_passive(model, data)
+        self.speed = max(speed, 0.05)
+        self.viewer = mujoco.viewer.launch_passive(model, data, show_left_ui=False, show_right_ui=False)
+        with self.viewer.lock():
+            cam = self.viewer.cam  # same framing as the "overview" scene camera
+            cam.lookat[:] = [0.24, 0.0, 0.2]
+            cam.distance, cam.azimuth, cam.elevation = 1.25, -146.6, -27.0
         self.t0_wall, self.t0_sim = time.time(), data.time
 
     def __call__(self, model, data):
         if not self.viewer.is_running():
-            raise KeyboardInterrupt
+            raise ViewerClosed
         self.viewer.sync()
-        lag = (data.time - self.t0_sim) - (time.time() - self.t0_wall)
+        lag = (data.time - self.t0_sim) / self.speed - (time.time() - self.t0_wall)
         if lag > 0:
             time.sleep(lag)
 
@@ -158,27 +167,50 @@ def choose_parts(args, rng):
     return default_parts()
 
 
+def print_outcomes(outcomes, report) -> None:
+    print("\nPart        truth   predicted  final bin   result   time")
+    for o in outcomes:
+        res = "OK" if o.sorted_correctly else ("MIS-SORT" if o.final_bin in ("GOOD", "DEFECT") else "MISSED")
+        print(f"{o.kind:10s}  {o.label:6s}  {o.predicted:9s}  {o.final_bin:10s}  {res:8s} {o.motion_time_s:5.1f}s")
+    print(f"\nCycle: {report.cycle_time_s:.1f} s simulated ({report.wall_time_s:.1f} s wall)")
+
+
 def run_single(args) -> None:
     rng = random.Random(args.seed)
     parts = choose_parts(args, rng)
     model, data, robot, cell = make_cell(parts, frame_rate=args.fps, mesh_dir=args.mesh_dir)
-    writer = None
+    writer = viewer = None
     if args.record:
         writer = VideoWriter(model, Path(args.record), args.width, args.height, args.fps, args.camera)
         writer.cell = cell
         robot.frame_hook = writer
     elif args.viewer:
-        robot.frame_hook = ViewerSync(model, data)
+        viewer = ViewerSync(model, data, speed=args.speed)
+        robot.frame_hook = viewer
         robot.frame_period = 1.0 / 60.0
+        print("Viewer: drag = rotate, right-drag = move, scroll = zoom, Tab = panels. Close the window to quit.")
     robot._next_frame_t = data.time
 
-    report = cell.run_cycle(rng, pose_noise_mm=args.pose_noise_mm, flip_label_prob=args.flip_label_prob)
-    print("\n".join(report.log))
-    print("\nPart        truth   predicted  final bin   result   time")
-    for o in report.outcomes:
-        res = "OK" if o.sorted_correctly else ("MIS-SORT" if o.final_bin in ("GOOD", "DEFECT") else "MISSED")
-        print(f"{o.kind:10s}  {o.label:6s}  {o.predicted:9s}  {o.final_bin:10s}  {res:8s} {o.motion_time_s:5.1f}s")
-    print(f"\nCycle: {report.cycle_time_s:.1f} s simulated ({report.wall_time_s:.1f} s wall)")
+    cycles = args.cycles if args.cycles > 0 else (10 ** 9 if viewer else 1)
+    try:
+        for i in range(cycles):
+            if i > 0:
+                relocate_parts(model, data, parts, rng)
+                robot.wait(0.3)
+                print(f"\n========== cycle {i + 1} ==========")
+            n_before = len(cell.report.outcomes)
+            log_before = len(cell.report.log)
+            report = cell.run_cycle(rng, pose_noise_mm=args.pose_noise_mm, flip_label_prob=args.flip_label_prob)
+            print("\n".join(report.log[log_before:]))
+            print_outcomes(report.outcomes[n_before:], report)
+        if viewer is not None:
+            print("\nDone. The window stays open: you can still move the camera or drag parts "
+                  "(double-click a part, then Ctrl + right-drag). Close it to quit.")
+            while True:
+                robot.wait(0.05)
+    except ViewerClosed:
+        print("Viewer closed.")
+        return
 
     if args.save_wrist:
         Path(args.save_wrist).parent.mkdir(parents=True, exist_ok=True)
@@ -241,6 +273,10 @@ def main() -> None:
     ap.add_argument("--fps", type=float, default=30.0, help="frames captured per simulated second")
     ap.add_argument("--playback-speed", type=float, default=1.0, help="e.g. 2 = video plays at 2x")
     ap.add_argument("--viewer", action="store_true", help="open the interactive MuJoCo viewer")
+    ap.add_argument("--speed", type=float, default=1.0, help="viewer speed, e.g. 2 = twice real time")
+    ap.add_argument("--cycles", type=int, default=0,
+                    help="sorting cycles; parts are put back at new spots between cycles "
+                         "(default: 1, or endless with --viewer)")
     ap.add_argument("--pose-noise-mm", type=float, default=0.0, help="std-dev of XY detection noise")
     ap.add_argument("--flip-label-prob", type=float, default=0.0, help="probability of a wrong GOOD/DEFECT label")
     ap.add_argument("--set", action="append", default=[], metavar="PART.KEY=VALUE",
