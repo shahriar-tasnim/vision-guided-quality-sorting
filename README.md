@@ -185,6 +185,7 @@ vision-guided-quality-sorting/      # cloned as the ROS 2 workspace ~/xarm_ros2_
 │   │   └── config/                 # hand-eye calibration result
 │   └── third_party/                # xarm_ros2, realsense-ros, aruco_ros, easy_handeye2 (vendored)
 ├── digital_twin/                   # MuJoCo twin, CLI, ROS 2 mirror, tests
+├── learned_inspection/             # GOOD-only learned defect detection (logging, training, twin data)
 ├── results/
 │   ├── metrics/                    # labelled detection sessions (JSON)
 │   └── summarize_metrics.py
@@ -226,6 +227,19 @@ metrics collection: **[docs/RUNNING.md](docs/RUNNING.md)**.
 | Middleware | ROS 2 Humble, TF2, vision_msgs |
 | Simulation | MuJoCo 3 (MJCF, MjSpec, offscreen RGB-D and segmentation rendering) |
 | Tooling | Python 3.10, pytest, GitHub Actions |
+
+## Learned inspection (GOOD-only anomaly detection)
+
+`learned_inspection/` adds a learned defect detector that can replace the six calibrated rule
+checks or run alongside them. Each frame is resampled into a **pose-normalised, metric top
+view** of the part, using the CAD mesh, the FoundationPose pose, a pose refinement step and
+the depth image. Three signals are then scored against GOOD parts only: DINOv2 patch nearest
+neighbours on colour (AnomalyDINO-style), the same on a CAD depth-residual image, and a
+weight-free CAD-disagreement area. The perception node can log training data
+(`--log_dataset`) and run the model in the loop (`--learned_model`, `--decision either`).
+The `/anomaly_detection/result` interface is unchanged. A twin data generator with real
+geometric defects (chips, notches, dents, holes) tests the whole pipeline without the
+robot. See **[learned_inspection/README.md](learned_inspection/README.md)**.
 
 ## Limitations and next steps
 

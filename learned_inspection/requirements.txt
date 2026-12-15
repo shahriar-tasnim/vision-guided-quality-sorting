@@ -1,0 +1,17 @@
+# learned inspection: perception PC (torch usually comes with FoundationPose)
+# Install torch + torchvision FIRST from the right index (CPU: https://download.pytorch.org/whl/cpu),
+# otherwise pip fetches the newest CUDA torch from PyPI to match a new torchvision.
+torch
+torchvision
+timm>=0.9.16          # dynamic_img_size for DINOv2 at any input size
+numpy
+opencv-python
+trimesh
+# twin data generator (twin_synth.py) only
+mujoco>=3.3
+scipy
+manifold3d
+# tests (learned_inspection/tests)
+pytest
+# optional: anomalib_benchmark.py
+# anomalib>=2.9

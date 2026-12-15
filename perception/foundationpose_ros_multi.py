@@ -24,6 +24,11 @@ Usage (run from the FoundationPoseROS2 checkout, see docs/RUNNING.md)
     python3 foundationpose_ros_multi.py --add_objects            # keep saved calibration, calibrate new parts
     python3 foundationpose_ros_multi.py --collect_metrics        # label each decision g/d -> thesis_metrics/
     python3 foundationpose_ros_multi.py --save_images            # save annotated decision images
+
+Learned inspection (optional, see learned_inspection/README.md)
+    python3 foundationpose_ros_multi.py --log_dataset ~/li_data --log_label GOOD   # collect GOOD parts
+    python3 foundationpose_ros_multi.py --log_dataset ~/li_test                    # label g/d per part
+    python3 foundationpose_ros_multi.py --learned_model ~/li_models --decision either
 """
 
 import sys
@@ -131,6 +136,20 @@ parser.add_argument('--add_objects', action='store_true',
                     help='Keep the saved calibration but open the calibration screen to add new objects')
 parser.add_argument('--collect_metrics', action='store_true', help='Enable thesis metrics collection with manual labeling')
 parser.add_argument('--save_images', action='store_true', help='Save annotated PNG on each detection decision')
+# ---- learned inspection (optional) ----
+parser.add_argument('--log_dataset', default='',
+                    help='Write pose-normalised RGB-D views of every inspected part to this folder')
+parser.add_argument('--log_label', default='ask', choices=['ask', 'GOOD', 'DEFECT'],
+                    help="Label of logged parts: 'ask' = press g/d after each decision, GOOD/DEFECT = whole session")
+parser.add_argument('--log_every', type=int, default=5,
+                    help='Use every N-th tracked frame for logging and learned scoring')
+parser.add_argument('--learned_model', default='', help='Model folder written by learned_inspection.train')
+parser.add_argument('--decision', default='either', choices=['rules', 'learned', 'either', 'both'],
+                    help='With --learned_model: how rule checks and the learned model are combined')
+parser.add_argument('--learned_device', default='cuda')
+parser.add_argument('--learned_path', default='',
+                    help='Repo root containing learned_inspection/ (default: $LEARNED_INSPECTION_PATH, '
+                         '~/xarm_ros2_ws, ~/Documents/xarm_ros2_ws)')
 args = parser.parse_args()
 
 
@@ -484,8 +503,35 @@ class CalibratedPoseEstimationNode(Node):
         # Retry tracking for unknown objects
         self.unknown_retry_count = 0
         self.last_retry_time = 0.0
+
+        # ============ LEARNED INSPECTION (optional) ============
+        self.li = self._init_learned_inspection() if (args.log_dataset or args.learned_model) else None
         
         self._log_startup()
+
+    def _init_learned_inspection(self):
+        """Dataset logging and/or learned GOOD/DEFECT scoring (learned_inspection package).
+
+        The node is usually copied into the FoundationPoseROS2 checkout, so the package is looked
+        up in: --learned_path, $LEARNED_INSPECTION_PATH, next to the (real) file, then the usual
+        clone locations of this repository.
+        """
+        here = os.path.dirname(os.path.realpath(__file__))
+        candidates = [args.learned_path, os.environ.get('LEARNED_INSPECTION_PATH', ''),
+                      os.path.dirname(here), here,
+                      '~/xarm_ros2_ws', '~/Documents/xarm_ros2_ws']
+        root = next((os.path.expanduser(c) for c in candidates
+                     if c and os.path.isdir(os.path.join(os.path.expanduser(c), 'learned_inspection'))), None)
+        if root is None:
+            raise RuntimeError("learned_inspection/ not found: pass --learned_path <repo root> "
+                               "or set LEARNED_INSPECTION_PATH (e.g. ~/Documents/xarm_ros2_ws)")
+        if root not in sys.path:
+            sys.path.append(root)
+        self.get_logger().info(f"[learned] using learned_inspection from {root}")
+        from learned_inspection.node_hooks import NodeHooks
+        return NodeHooks(log_dir=args.log_dataset, log_label=args.log_label, log_every=args.log_every,
+                         model_dir=args.learned_model, decision=args.decision, device=args.learned_device,
+                         log=self.get_logger().info)
 
     def _compute_mesh_hash(self, mesh) -> str:
         data = mesh.vertices.tobytes() + mesh.faces.tobytes()
@@ -1666,6 +1712,8 @@ class CalibratedPoseEstimationNode(Node):
                 self.cached_mask = current_mask
                 self.last_activity_time = time.time()
                 self.get_logger().info("Object detected - analyzing...")
+                if self.li is not None:
+                    self.li.begin()
             else:
                 cv2.putText(vis, "Searching for object...", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (200, 200, 200), 2)
                 cv2.imshow('Detection', vis[..., ::-1])
@@ -1698,6 +1746,14 @@ class CalibratedPoseEstimationNode(Node):
                     frame_quality, reason = self._detect_anomaly_calibrated(depth, current_mask, obj_name)
                     self.quality_history.append(frame_quality)
                     self.anomaly_reason = reason
+
+                    if self.li is not None:
+                        try:
+                            self.li.on_frame(color, depth, current_mask, self.cam_K, pose, obj_name,
+                                             self.meshes[tracker['mesh_idx']], tracker['to_origin'],
+                                             extra={'rule_quality': float(frame_quality), 'rule_reason': reason})
+                        except Exception as e:
+                            self.get_logger().warn(f"[learned] frame skipped: {e}")
                     
                     bbox = self.bboxes[tracker['mesh_idx']]
                     vis = draw_posed_3d_box(self.cam_K, img=vis, ob_in_cam=pose, bbox=bbox)
@@ -1748,6 +1804,8 @@ class CalibratedPoseEstimationNode(Node):
         # Show defect reason if any
         if self.anomaly_reason and self.anomaly_reason != "GOOD":
             cv2.putText(vis, f"Reason: {self.anomaly_reason}", (10, 115), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 150, 255), 1)
+        if self.li is not None and self.li.last_text:
+            cv2.putText(vis, self.li.last_text, (10, 140), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 0), 1)
         
         # ============ SHOW BIN DESTINATION ============
         bin_text = ">>> GOOD BIN" if self.current_is_good else ">>> DEFECT BIN"
@@ -2293,6 +2351,17 @@ class CalibratedPoseEstimationNode(Node):
         else:
             # Successful detection - reset retry count
             self.unknown_retry_count = 0
+
+        # ============ LEARNED INSPECTION: combine with the rule checks ============
+        li_info = None
+        rule_status = "GOOD" if self.current_is_good else "DEFECT"
+        if self.li is not None and obj_name not in ("unknown", "unmatched"):
+            self.current_is_good, li_info = self.li.decide(
+                self.current_is_good, self.current_quality, self.anomaly_reason, self.current_detection_stats)
+            lr = li_info.get('learned')
+            if lr is not None:
+                self.anomaly_reason = (f"{self.anomaly_reason} | learned z={lr['score']:+.1f} "
+                                       f"(thr {lr['threshold']:.1f}, rules={rule_status}, mode={li_info['decision_mode']})")
         
         if self.current_is_good:
             self.stats['good'] += 1
@@ -2308,6 +2377,8 @@ class CalibratedPoseEstimationNode(Node):
             'quality': float(self.current_quality),
             'reason': self.anomaly_reason,
             'stats': self.stats,
+            'learned': (li_info or {}).get('learned'),
+            'rule_decision': rule_status,
         })
         self.anomaly_result_pub.publish(result_msg)
         
@@ -2334,7 +2405,7 @@ class CalibratedPoseEstimationNode(Node):
         
         # ============ METRICS COLLECTION WITH GROUND TRUTH ============
         ground_truth = None  # stays None unless --collect_metrics is set (avoids UnboundLocalError)
-        if args.collect_metrics:
+        if args.collect_metrics or (self.li is not None and self.li.wants_label_prompt):
             self.get_logger().info("")
             self.get_logger().info(">>> GROUND TRUTH LABELING <<<")
             self.get_logger().info(f">>> System predicted: {status}")
@@ -2376,6 +2447,10 @@ class CalibratedPoseEstimationNode(Node):
             
             if len(self.metrics.detections) % 10 == 0:
                 self.metrics.save_session()
+
+        if self.li is not None:
+            self.li.finish(ground_truth, info={'object': obj_name, 'rule_status': rule_status,
+                                               'final_status': status})
 
     def shutdown(self):
         """Clean shutdown with metrics saving."""

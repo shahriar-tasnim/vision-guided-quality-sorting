@@ -96,6 +96,28 @@ python ./foundationpose_ros_multi.py --collect_metrics --calibration_views 5   #
 ```
 
 <details>
+<summary>Optional: learned inspection (GOOD-only anomaly detection)</summary>
+
+Install once, inside the FoundationPose conda env (never with the system `pip`), pinning the
+installed torch so pip cannot replace it with a new CUDA build:
+`conda activate foundationpose_ros && pip freeze | grep -E '^(torch|torchvision)==' > /tmp/torch-pins.txt && pip install "timm>=0.9.16" -c /tmp/torch-pins.txt`.
+The node finds `learned_inspection/` through `--learned_path`, `$LEARNED_INSPECTION_PATH`,
+`~/xarm_ros2_ws` or `~/Documents/xarm_ros2_ws`. Copy the updated node again after pulling
+this change.
+
+```bash
+export LEARNED_INSPECTION_PATH=~/xarm_ros2_ws          # where this repository is cloned
+python ./foundationpose_ros_multi.py --log_dataset ~/li_data/train --log_label GOOD   # 1. log GOOD parts
+python ./foundationpose_ros_multi.py --log_dataset ~/li_data/test                    # 2. log + label g/d
+(cd $LEARNED_INSPECTION_PATH && python -m learned_inspection.train --data ~/li_data/train --out ~/li_models)
+(cd $LEARNED_INSPECTION_PATH && python -m learned_inspection.evaluate --models ~/li_models --data ~/li_data/test --out ~/li_report --save-maps)
+python ./foundationpose_ros_multi.py --learned_model ~/li_models --decision either   # 3. run in the loop
+```
+
+Details, flags and twin results: [learned_inspection/README.md](../learned_inspection/README.md).
+</details>
+
+<details>
 <summary>Starting the camera on its own (without the launch file in Terminal 1)</summary>
 
 ```bash
