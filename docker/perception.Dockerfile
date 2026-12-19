@@ -70,7 +70,8 @@ RUN pip install -r /tmp/perception-requirements.txt -c /etc/torch-constraints.tx
 RUN pip uninstall -y opencv-python opencv-python-headless opencv-contrib-python-headless; \
     pip install --force-reinstall --no-deps "opencv-contrib-python==4.10.0.84"
 
-ARG PYTORCH3D_VERSION=v0.7.8
+# The tag really is spelled with a capital V upstream
+ARG PYTORCH3D_VERSION=V0.7.8
 RUN pip install --no-build-isolation \
         "git+https://github.com/facebookresearch/pytorch3d.git@${PYTORCH3D_VERSION}"
 
