@@ -186,15 +186,44 @@ vision-guided-quality-sorting/      # cloned as the ROS 2 workspace ~/xarm_ros2_
 │   └── third_party/                # xarm_ros2, realsense-ros, aruco_ros, easy_handeye2 (vendored)
 ├── digital_twin/                   # MuJoCo twin, CLI, ROS 2 mirror, tests
 ├── learned_inspection/             # GOOD-only learned defect detection (logging, training, twin data)
+├── docker/                         # Dockerfiles (twin, ros, perception) + helper scripts
+├── compose.yaml                    # docker compose services and profiles
 ├── results/
 │   ├── metrics/                    # labelled detection sessions (JSON)
 │   └── summarize_metrics.py
 └── docs/
     ├── RUNNING.md                  # full real-robot run guide
+    ├── DOCKER.md                   # Docker quick start and real-cell setup
     └── images/
 ```
 
 ## Getting started
+
+### Quick start with Docker (recommended)
+
+The only thing you need to install is [Docker](https://docs.docker.com/get-docker/). This runs the
+digital twin on any computer, with no robot, GPU or ROS:
+
+```bash
+git clone https://github.com/shahriar-tasnim/vision-guided-quality-sorting.git
+cd vision-guided-quality-sorting
+cp .env.example .env
+docker compose run --rm twin        # one sorting cycle; picture saved to output/wrist_camera.png
+```
+
+The same setup runs the real cell with no conda or colcon steps on your machine. There is one
+image with the robot and camera drivers (ROS 2 Humble) and one GPU image with FoundationPose:
+
+```bash
+docker compose --profile robot up robot               # driver, camera, TF, RViz
+docker compose --profile robot run --rm grasp         # grasp node (moves the arm)
+docker compose --profile robot run --rm perception    # FoundationPose + defect detection (NVIDIA GPU)
+```
+
+Setup steps (GPU toolkit, camera permissions, weights), more twin commands and the reasons behind
+the design are in **[docs/DOCKER.md](docs/DOCKER.md)**.
+
+### Without Docker
 
 **Simulation only (any machine, no ROS):**
 
@@ -226,7 +255,7 @@ metrics collection: **[docs/RUNNING.md](docs/RUNNING.md)**.
 | Perception | FoundationPose (NVlabs), SAM (Ultralytics), OpenCV, trimesh |
 | Middleware | ROS 2 Humble, TF2, vision_msgs |
 | Simulation | MuJoCo 3 (MJCF, MjSpec, offscreen RGB-D and segmentation rendering) |
-| Tooling | Python 3.10, pytest, GitHub Actions |
+| Tooling | Python 3.10, pytest, GitHub Actions, Docker + Compose |
 
 ## Learned inspection (GOOD-only anomaly detection)
 
