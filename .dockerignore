@@ -1,0 +1,16 @@
+# Keep the build context small: Docker sends everything not listed here to the daemon.
+.git
+**/__pycache__
+**/*.pyc
+.pytest_cache
+build/
+install/
+log/
+weights/
+docker-data/
+output/
+digital_twin/out/
+thesis_metrics/
+detection_images/
+.env
+*.mp4

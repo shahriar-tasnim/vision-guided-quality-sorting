@@ -61,7 +61,8 @@ from dataclasses import dataclass, field, asdict
 
 # ============ CONFIGURATION ============
 
-CALIBRATION_FILE = os.path.expanduser("~/fp_calibration.json")
+# FP_CALIBRATION_FILE lets the Docker setup keep the baseline in a mounted folder.
+CALIBRATION_FILE = os.path.expanduser(os.environ.get("FP_CALIBRATION_FILE", "~/fp_calibration.json"))
 METRICS_OUTPUT_DIR = "thesis_metrics"
 DETECTION_IMAGES_DIR = "detection_images"
 

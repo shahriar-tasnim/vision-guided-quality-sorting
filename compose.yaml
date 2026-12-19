@@ -1,0 +1,130 @@
+# Docker setup for vision-guided-quality-sorting. Quick start and details: docs/DOCKER.md
+#
+#   docker compose run --rm twin                                # try it: no GPU, no robot, no ROS
+#   docker compose --profile gui run --rm twin-viewer           # 3-D viewer (Linux + X11)
+#   docker compose --profile perception run --rm perception check
+#   docker compose --profile robot up robot                     # real cell, Terminal 1
+#   docker compose --profile robot run --rm grasp               # real cell, Terminal 2
+#   docker compose --profile robot run --rm perception          # real cell, Terminal 3
+
+x-ros-env: &ros-env
+  ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-0}
+  DISPLAY: ${DISPLAY:-}
+  QT_X11_NO_MITSHM: "1"
+
+# Host network + host IPC: the containers reach the xArm by IP, and ROS 2 (DDS) discovery and
+# shared-memory transport work between containers and with ROS 2 on the host, as if native.
+x-ros-common: &ros-common
+  network_mode: host
+  ipc: host
+  stdin_open: true
+  tty: true
+
+x-gpu: &gpu
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: all
+            capabilities: [gpu]
+
+x-twin-build: &twin-build
+  context: .
+  dockerfile: docker/twin.Dockerfile
+
+x-ros-build: &ros-build
+  context: .
+  dockerfile: docker/ros.Dockerfile
+
+services:
+  # --- Try it: digital twin, CPU only, any OS -----------------------------------------------------
+  twin:
+    build: *twin-build
+    image: vgqs/twin:latest
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    environment:
+      HOME: /tmp
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    volumes:
+      - ./output:/output
+
+  twin-viewer:
+    profiles: [gui]
+    build: *twin-build
+    image: vgqs/twin:latest
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    environment:
+      HOME: /tmp
+      DISPLAY: ${DISPLAY:-}
+      MUJOCO_GL: glfw
+      PYOPENGL_PLATFORM: ""
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+    command: ["python", "run_twin.py", "--viewer", "--tuned"]
+
+  # --- Real cell: robot driver, RealSense, hand-eye TF, transform node, RViz ---------------------
+  robot:
+    profiles: [robot]
+    build: *ros-build
+    image: vgqs/ros:latest
+    <<: *ros-common
+    # privileged + /dev: the RealSense re-enumerates on USB while it starts, so a fixed device
+    # list is not enough. The host still needs the librealsense udev rules (docs/DOCKER.md).
+    privileged: true
+    environment:
+      <<: *ros-env
+    volumes:
+      - /dev:/dev
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+      - ./docker-data:/data
+    command:
+      - ros2
+      - launch
+      - foundationpose_bridge
+      - fp_detObj_to_robot_api_launch.py
+      - robot_type:=xarm
+      - dof:=5
+      - robot_ip:=${ROBOT_IP:-unset}
+
+  grasp:
+    profiles: [robot]
+    build: *ros-build
+    image: vgqs/ros:latest
+    <<: *ros-common
+    environment: *ros-env
+    command: ros2 launch foundationpose_bridge fp_grasp_xarm_launch.py robot_type:=xarm dof:=5
+
+  # Live MuJoCo mirror of the real arm (digital_twin/ros2_mirror.py)
+  mirror:
+    profiles: [robot]
+    build: *ros-build
+    image: vgqs/ros:latest
+    <<: *ros-common
+    environment: *ros-env
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+      - ./digital_twin:/ws/digital_twin
+    command: python3 digital_twin/ros2_mirror.py
+
+  # --- GPU perception: FoundationPose + SAM2 + defect detection ----------------------------------
+  perception:
+    profiles: [robot, perception]
+    build:
+      context: .
+      dockerfile: docker/perception.Dockerfile
+      args:
+        TORCH_CUDA_ARCH_LIST: ${TORCH_CUDA_ARCH_LIST:-7.5;8.0;8.6;8.9;9.0+PTX}
+    image: vgqs/perception:latest
+    <<: [*ros-common, *gpu]
+    environment:
+      <<: *ros-env
+      NVIDIA_DRIVER_CAPABILITIES: all
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+      - ./weights:/weights                    # model weights, downloaded once
+      - ./docker-data:/data                   # calibration baseline, logged datasets, models
+      - ./docker-data/thesis_metrics:/opt/perception/thesis_metrics
+      - ./docker-data/detection_images:/opt/perception/detection_images
+      - .:/ws                                 # live code: edit on the host, no rebuild needed

@@ -27,3 +27,10 @@ detection_images/
 thesis_metrics/
 digital_twin/out/
 MUJOCO_LOG.TXT
+
+# Docker setup (docs/DOCKER.md)
+.env
+weights/
+docker-data/
+output/*
+!output/.gitkeep

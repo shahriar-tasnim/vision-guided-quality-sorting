@@ -5,6 +5,8 @@ D435i mounted on the wrist, and a GPU workstation.
 
 Tested setup: Ubuntu 22.04, ROS 2 Humble, CUDA 12.x, Python 3.10, conda.
 
+> Prefer not to install all of this by hand? The same three terminals run in Docker: see [DOCKER.md](DOCKER.md).
+
 ---
 
 ## 1. Build the ROS 2 workspace
