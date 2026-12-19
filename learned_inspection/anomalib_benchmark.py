@@ -22,7 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .evaluate import auroc, average_precision
+from .metrics import auroc, average_precision
 
 
 def build_model(name: str, pretrained: bool):

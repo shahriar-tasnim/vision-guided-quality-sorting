@@ -15,3 +15,6 @@ manifold3d
 pytest
 # optional: anomalib_benchmark.py
 # anomalib>=2.9
+# optional: VLM inspection (vlm.py, vlm_evaluate.py) through the Claude API
+anthropic>=2.23
+pydantic>=2

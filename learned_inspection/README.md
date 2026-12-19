@@ -184,6 +184,80 @@ pip install -r learned_inspection/requirements.txt
 MUJOCO_GL=egl python -m pytest -q learned_inspection/tests            # MUJOCO_GL=osmesa without a GPU
 ```
 
+## Second opinion from a vision-language model (cloud API)
+
+`vlm.py` sends a part's canonical views to a vision-language model (Claude, `claude-opus-5-5`
+by default) and gets back a structured verdict: GOOD/DEFECT, a defect probability, the defect
+type (chip, notch, dent, hole, crack, scratch, ...), a coarse location on the view, a
+confidence and a one-line description. It needs no training: one or two GOOD reference views
+of the same part and face are sent with each request, and because the canonical view is
+pose-normalised they line up pixel-for-pixel with the part under inspection. It runs alongside
+the patch-kNN detector, not instead of it, and nothing in the perception node changes.
+
+Setup, inside the perception env (no GPU needed for this part):
+
+```bash
+conda activate foundationpose_ros
+pip install "anthropic>=2.23" "pydantic>=2"
+ant auth login            # browser sign-in to a Claude Console account, or: export ANTHROPIC_API_KEY=sk-ant-...
+```
+
+If Claude Code ever warns that its own `/login` is expiring, run `/login` there first, so it
+does not switch to the Console sign-in above.
+
+Compare it with the learned detector on the same labelled parts:
+
+```bash
+python -m learned_inspection.evaluate --models ~/li_models --data ~/li_data/test --out ~/li_report
+python -m learned_inspection.vlm_evaluate --data ~/li_data/test --refs ~/li_data/train \
+       --patchcore ~/li_report/scores.csv --out ~/li_vlm_report --dry-run    # count requests first
+python -m learned_inspection.vlm_evaluate --data ~/li_data/test --refs ~/li_data/train \
+       --patchcore ~/li_report/scores.csv --out ~/li_vlm_report
+```
+
+It prints the same part-level numbers as `evaluate` (AUROC and AP on the defect probability,
+recall at zero false rejects, the confusion matrix of the VLM's own verdict), the rule checks
+and the learned detector on the same parts, their OR/AND with the VLM, and how often the
+learned detector and the VLM agree. On twin data it also reports how often the VLM named the
+right defect type. `vlm_scores.csv` holds each part's verdict and description.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--refs DIR` | none | dataset whose GOOD parts are used as references (the train set) |
+| `--n-refs N` | 2 | GOOD reference presentations per key; 0 = zero-shot |
+| `--frames N` | 1 | frames per presentation sent (each is one request; the part score is the median) |
+| `--no-geom` | off | send the colour view only, not the depth-vs-CAD geometry image |
+| `--effort` | `medium` | `low` ... `max`: more thinking costs more tokens and time |
+| `--model` | `claude-opus-5-5` | any Claude model id |
+| `--limit N` | all | at most N parts per key and label, for a cheap first look |
+| `--workers N` | 4 | parallel requests |
+| `--dry-run` | off | print how many requests would be sent, call nothing |
+
+Every answer is appended to `vlm_answers.jsonl` in `--out` as it arrives, so an interrupted
+run resumes without paying twice, and failed requests are retried on the next run. Use a new
+`--out` for each model or flag setting. The reference images sit in the prompt cache, so after
+the first part of each key they are billed at about a tenth of the input price. A request
+holds about six images of ~500 tokens each plus the instructions. At the default settings,
+expect a few US cents per part (an estimate: the run prints the tokens it used). The server-side
+refusal fallback is on (`--no-fallback` turns it off), so a rare policy decline is re-run on
+another model inside the same request.
+
+One image, e.g. to try it on a single logged frame:
+
+```bash
+python -m learned_inspection.vlm --rgb ~/li_data/test/rectangle_h30/rgb/defect/<frame>.png \
+       --geom ~/li_data/test/rectangle_h30/geom/defect/<frame>.png \
+       --ref ~/li_data/train/rectangle_h30/rgb/good/<frame>.png --part rectangle_h30 --res-mm 0.5
+```
+
+Offline tests (no key, no network): `python -m pytest -q learned_inspection/tests/test_vlm.py`.
+
+Limits: the model sees the same top view as the detector, so side-wall defects and dents below
+the depth noise are equally out of reach. Its defect probability is a stated estimate, coarser
+than a kNN distance, so AUROC can suffer from ties. A cloud call takes seconds, too slow for
+every tracked frame: in the loop it would suit a per-part second opinion or an explanation for
+the operator, not the 25-frame tracking path. Local (offline) VLMs are not covered yet.
+
 ## Notes and limits
 
 * **Top face only.** The canonical view covers the face seen from above. Side-wall defects
