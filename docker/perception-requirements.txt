@@ -22,8 +22,9 @@ scikit-learn==1.5.2
 scikit-image
 warp-lang==1.3.1
 Ninja
-# torch 2.1's cpp_extension imports pkg_resources.packaging, which setuptools 70 removed
-setuptools<70
+# >=64: nvdiffrast's pyproject.toml metadata needs it (Ubuntu's own setuptools 59 builds it as "UNKNOWN").
+# <70: torch 2.1's cpp_extension imports pkg_resources.packaging, which setuptools 70 removed.
+setuptools>=64,<70
 Cython==3.0.10
 pyrender==0.1.45
 PyOpenGL==3.1.0
